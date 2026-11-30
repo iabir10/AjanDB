@@ -43,6 +43,23 @@ def test_render_page_for_ocr_returns_png_bytes(sample_pdf_path):
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+def test_native_text_blocks_keep_line_breaks(tmp_path):
+    """Regression: spans from every line were joined with "", so a two-line
+    block became 'First lineSecond line'."""
+    import fitz
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "First line\nSecond line", fontsize=12)
+    path = str(tmp_path / "two_lines.pdf")
+    doc.save(path)
+    doc.close()
+    page = fitz.open(path)[0]
+    blocks = [b for b in extract.extract_native_page(page, 1) if b.kind == "text"]
+    text = "\n".join(b.text for b in blocks)
+    assert "First line\nSecond line" in text
+    assert "lineSecond" not in text
+
+
 def test_scanned_page_block_has_no_text(sample_pdf_path):
     blocks = extract.extract_pdf(sample_pdf_path)
     scanned = [b for b in blocks if b.kind == "scanned_page"]

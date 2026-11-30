@@ -127,3 +127,31 @@ def test_suggest_category_returns_none_when_model_call_raises(monkeypatch):
 
     monkeypatch.setattr(categorize, "Anthropic", _BoomAnthropic)
     assert categorize.suggest_category("Some content.", api_key="fake") is None
+
+
+def test_category_calls_leave_room_for_the_models_reasoning(monkeypatch):
+    """Regression: max_tokens=20 - the current models reason first and that
+    counts against the limit, which could leave nothing for the label (every
+    book quietly "Uncategorized"); OpenAI's reasoning models reject
+    max_tokens outright."""
+    seen = {}
+
+    def anthropic_create(**kwargs):
+        seen["anthropic"] = kwargs
+        return SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking=""), _FakeTextBlock("Dhamma Talks")])
+
+    def openai_create(**kwargs):
+        seen["openai"] = kwargs
+        return SimpleNamespace(choices=[_FakeOpenAIChoice("Dhamma Talks")])
+
+    monkeypatch.setattr(categorize, "Anthropic", lambda api_key=None: SimpleNamespace(
+        messages=SimpleNamespace(create=anthropic_create)))
+    monkeypatch.setattr(categorize, "OpenAI", lambda api_key=None: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=openai_create))))
+
+    assert categorize.suggest_category("text", provider="anthropic", api_key="k") == "Dhamma Talks"
+    assert categorize.suggest_category("text", provider="openai", api_key="k") == "Dhamma Talks"
+    assert seen["anthropic"]["max_tokens"] >= 1024
+    assert seen["anthropic"]["model"] == "claude-opus-5-5"
+    assert "max_tokens" not in seen["openai"] and seen["openai"]["max_completion_tokens"] >= 1024
+    assert seen["openai"]["model"] == "gpt-6.2-sol"

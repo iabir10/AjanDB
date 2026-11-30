@@ -43,7 +43,8 @@ import threading
 import time
 import uuid
 
-from . import categorize, convert, db, ensemble_verify, originals, sources, spellcheck
+from . import book_identity, categorize, convert, db, ensemble_verify, originals, sources, spellcheck
+from pipeline import vision_ocr  # noqa: E402 - importable once convert has put the pipeline on sys.path
 
 _sessions: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -185,8 +186,9 @@ def _avg_logprob_for_span(raw_text: str, token_logprobs: list[tuple[str, float]]
 
 
 def _openai_logprob_flags(png_bytes: bytes, model: str, api_key: str) -> list[str]:
-    """GPT-4o only (see extract_page_with_vision_logprobs - the Anthropic
-    API doesn't expose per-token logprobs): re-sends the page with logprobs
+    """OpenAI's GPT-4o / GPT-4.1 family only (see vision_ocr.supports_logprobs
+    - OpenAI's reasoning models and the Anthropic API don't expose per-token
+    logprobs): re-sends the page with logprobs
     requested, then flags any transcribed text block whose average
     per-token log-probability falls below _LOGPROB_FLAG_THRESHOLD. This is
     a second, independent request against the same provider/page (the
@@ -382,7 +384,11 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
         jobs = [lambda: _cross_provider_disagreement_flags(session, page_index, chunk)]
         if session["engine"] == "vision":
             extra_flags += _tesseract_cross_check_flags(png_bytes, chunk["markdown"], session["langs"])
-            if (session["provider"] or "anthropic") == "openai":
+            if ((session["provider"] or "anthropic") == "openai"
+                    and vision_ocr.supports_logprobs(session["model"])):
+                # Only the older GPT-4o / GPT-4.1 family returns token
+                # probabilities; asking a current (reasoning) model would
+                # just fail, so the check is skipped for those.
                 jobs.append(lambda: _openai_logprob_flags(png_bytes, session["model"], session["api_key"]))
         for flags in _run_cross_checks_with_timeout(jobs):
             extra_flags += flags
@@ -415,6 +421,10 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
         # them so a human reviewing the page knows exactly what to check
         # first instead of re-reading the whole thing.
         "flagged_snippets": flagged_snippets,
+        # The same OCR'd/transcribed spans with the engine's own 0-100 score
+        # for each (see convert.items_to_chunks) - what lets the editor
+        # colour the weak parts of the page, not just report an average.
+        "confidence_spans": chunk.get("confidence_spans", []),
         # Thai words not in pythainlp's dictionary, each with suggested
         # correction(s) - a separate, advisory-only highlight from the
         # confidence flags above (see spellcheck.py).
@@ -470,6 +480,12 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
         raise ValueError(
             f"dpi must be between {convert.VISION_DPI_MIN} and {convert.VISION_DPI_MAX}, got {dpi}")
 
+    # Every page, the resumable source and the retained original are stored
+    # under this name - see book_identity.claim() for why it can differ
+    # from the uploaded file's own name.
+    uploaded_name = filename
+    filename = book_identity.claim(uploaded_name, total_pages, pdf_path)
+
     session_id = uuid.uuid4().hex
     session = {
         "session_id": session_id,
@@ -490,6 +506,9 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
         "saved_chunk_ids": [],
         "log": [],
     }
+    if filename != uploaded_name:
+        _log(session, f"A different file named {uploaded_name} with the same page count is already "
+                      f"in the library - saving this one as {filename}")
     _log(session, f"Started: {filename} ({total_pages} page(s), engine={engine})")
     if auto_validate:
         _log(session, "Second-model validation: on")
@@ -513,7 +532,21 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
     sources.save(pdf_path, filename, total_pages, _resume_settings(session, next_index=0))
     originals.save(pdf_path, filename, total_pages)
 
-    return {"session_id": session_id, "total_pages": total_pages, "page": page, "log": session["log"]}
+    return {"session_id": session_id, "total_pages": total_pages, "page": page, "log": session["log"],
+            "converted_with": converted_with(session)}
+
+
+def converted_with(session: dict) -> dict:
+    """Which engine, provider and model transcribe this session's pages, with
+    a blank provider/model resolved to the pipeline's default the same way
+    vision_ocr does. The review UI uses it to default "Verify with second
+    model" to a *different* model - asking the one that produced the text
+    again isn't an independent check. A classical session has no model."""
+    if session["engine"] != "vision":
+        return {"engine": session["engine"], "provider": None, "model": None}
+    provider = session["provider"] or vision_ocr.DEFAULT_PROVIDER
+    return {"engine": "vision", "provider": provider,
+            "model": session["model"] or vision_ocr.DEFAULT_MODEL_BY_PROVIDER.get(provider)}
 
 
 def _resume_settings(session: dict, next_index: int) -> dict:
@@ -655,8 +688,10 @@ def verify_second_opinion(session_id: str, provider: str = None, model: str = No
             "No page is currently awaiting review for this session - approve, "
             "skip, or retry first.")
 
+    provider = provider or vision_ocr.DEFAULT_PROVIDER
+    model = model or vision_ocr.DEFAULT_MODEL_BY_PROVIDER.get(provider)
     _log(session, f"Verifying page {pending['page_number']}/{session['total_pages']} "
-                  f"against {provider or 'anthropic'}...")
+                  f"against {provider} ({model})...")
     tmp_pdf = convert.extract_single_page_pdf(session["pdf_path"], session["current_index"])
     try:
         chunks = convert.pdf_to_markdown_vision(
@@ -671,7 +706,8 @@ def verify_second_opinion(session_id: str, provider: str = None, model: str = No
     diff = ensemble_verify.word_diff(pending["markdown"], second_markdown)
     _log(session, f"Verification agreement: {diff['agreement_ratio']}%")
     return {
-        "provider": provider or "anthropic",
+        "provider": provider,
+        "model": model,  # the one actually asked, so the UI can name it
         "original_markdown": pending["markdown"],
         "second_markdown": second_markdown,
         "diff": diff["segments"],
@@ -764,4 +800,5 @@ def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
     with _lock:
         _sessions[session_id] = session
 
-    return {"session_id": session_id, "total_pages": total_pages, "page": page, "log": session["log"]}
+    return {"session_id": session_id, "total_pages": total_pages, "page": page, "log": session["log"],
+            "converted_with": converted_with(session)}

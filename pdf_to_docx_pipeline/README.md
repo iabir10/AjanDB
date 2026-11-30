@@ -13,10 +13,12 @@ else works.
   layer, with classical OpenCV preprocessing (deskew/denoise/binarize) first.
 - Flags likely handwriting via a classical stroke-geometry heuristic (no ML) and preserves
   it as an embedded image rather than guessing at a transcription.
-- Offers a vision-LLM engine (`main_vision.py`, Claude or GPT-4o) as an opt-in alternative
+- Offers a vision-LLM engine (`main_vision.py`, Claude or GPT) as an opt-in alternative
   for messy real-world scans and non-Latin scripts, at the cost of tokens and an API key.
 - Rebuilds the document in original reading order as a `.docx`, with real text as
-  paragraphs and pictures/handwriting as embedded images.
+  paragraphs and pictures/handwriting as embedded images. Scanned lines are put back
+  into the page's paragraphs (indented first line, gap, or short last line - see
+  `pipeline/paragraphs.py`); the vision engine is asked for one block per paragraph.
 
 See [`../CONTEXT.md`](../CONTEXT.md) for the pipeline's design rationale, the two-engine
 policy, and known limitations.
@@ -39,8 +41,12 @@ Or, using the vision-LLM engine instead:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...   # or OPENAI_API_KEY for --provider openai
-python3 -m pipeline.main_vision input.pdf output.docx --provider anthropic --model claude-sonnet-5
+python3 -m pipeline.main_vision input.pdf output.docx --provider anthropic --model claude-opus-5-5
 ```
+
+Models (checked 28 Nov 2026): `claude-opus-5-5` (default), `claude-fable-5-2` (most capable),
+`claude-sonnet-5-5`, `claude-haiku-5-5`; `gpt-6.2-sol` (default), `gpt-6.2-astra` (most capable),
+`gpt-6.1-terra`, `gpt-6-luna`. Avoid GPT-4o / GPT-4.1 - OpenAI shuts them down on 14 Jan 2027.
 
 Run `python3 -m pipeline.main --help` / `python3 -m pipeline.main_vision --help` for the
 full flag list (languages, handwriting sensitivity, model choice).

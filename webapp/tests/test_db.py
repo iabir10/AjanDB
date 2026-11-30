@@ -104,6 +104,43 @@ def test_search_finds_matching_document(tmp_path):
     assert "<mark>" in results[0]["snippet"]
 
 
+def test_search_snippet_escapes_document_markup_but_keeps_highlights(tmp_path):
+    # An uploaded document's own text must never come back as live markup -
+    # the frontend renders `snippet` as HTML for its <mark> highlights.
+    conn = _tmp_conn(tmp_path)
+    db.insert_chunks(conn, "evil.md", "md", "Misc", _one_chunk(
+        'payload <img src=x onerror="alert(1)"> and <script>alert(2)</script> payload'))
+    results = db.search(conn, "payload")
+    assert len(results) == 1
+    snippet = results[0]["snippet"]
+    assert "<img" not in snippet and "<script" not in snippet
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in snippet
+    assert "&lt;script&gt;" in snippet
+    assert snippet.count("<mark>") == snippet.count("</mark>") >= 1
+    assert "<mark>payload</mark>" in snippet
+
+
+def test_search_only_returns_the_current_version_of_a_page(tmp_path):
+    """Regression: browsing collapsed to the latest row per page, but search
+    queried every historical row - so a word corrected away by a re-upload
+    still came back (and fed content generation) from the superseded text."""
+    conn = _tmp_conn(tmp_path)
+    db.insert_chunks(conn, "book.pdf", "pdf", "Notes",
+                      [{"page_number": 1, "markdown": "contains obsoleteword here", "confidence": 50.0,
+                        "needs_review": True}], total_pages=1)
+    db.insert_chunks(conn, "book.pdf", "pdf", "Notes",
+                      [{"page_number": 1, "markdown": "contains the corrected word now", "confidence": 95.0,
+                        "needs_review": False}], total_pages=1)
+    assert db.search(conn, "obsoleteword") == []
+    hits = db.search(conn, "corrected")
+    assert len(hits) == 1 and hits[0]["confidence"] == 95.0
+    # Another book's page 1 is untouched by the version check.
+    db.insert_chunks(conn, "other.pdf", "pdf", "Notes",
+                      [{"page_number": 1, "markdown": "obsoleteword lives on elsewhere", "confidence": None,
+                        "needs_review": False}], total_pages=1)
+    assert [h["source_filename"] for h in db.search(conn, "obsoleteword")] == ["other.pdf"]
+
+
 def test_search_returns_empty_list_for_no_matches(tmp_path):
     conn = _tmp_conn(tmp_path)
     db.insert_chunks(conn, "cooking.md", "md", "Cooking", _one_chunk("A recipe for pasta."))

@@ -43,6 +43,33 @@ def test_main_vision_run_end_to_end(sample_pdf_path, tmp_path, monkeypatch):
     assert "(draft transcription) draft note" in text
 
 
+def test_vision_items_carry_the_models_box_as_page_fractions(sample_pdf_path, monkeypatch):
+    from pipeline.main_vision import build_doc_items_vision
+
+    monkeypatch.setattr(main_vision.vision_ocr, "extract_page_with_vision", _fake_extract_page_with_vision)
+    items, _ = build_doc_items_vision(sample_pdf_path)
+    import pytest
+    text = next(i for i in items if i["kind"] == "text" and i["text"] == "Mocked OCR line")
+    assert text["box"] == pytest.approx([0.0, 0.0, 0.5, 0.25], abs=0.001)  # w // 2 of an odd width
+    handwriting = next(i for i in items if i["kind"] == "handwriting")
+    assert handwriting["box"] == pytest.approx([0.0, 0.25, 0.5, 0.5], abs=0.001)
+    draft = next(i for i in items if i["kind"] == "text" and i["text"].startswith("(draft transcription)"))
+    assert draft["box"] == handwriting["box"]
+
+
+def test_vision_items_carry_the_models_unsure_words(sample_pdf_path, monkeypatch):
+    from pipeline.main_vision import build_doc_items_vision
+
+    def fake(png_bytes, model=None, provider=None, api_key=None):
+        return [{"type": "text", "text": "ตาชั่งชีวิต เป็นหนึ่งในสามเรื่อง", "confidence": 90,
+                 "unsure": ["ตาชั่งชีวิต"], "bbox_px": (0, 0, 10, 10)}]
+
+    monkeypatch.setattr(main_vision.vision_ocr, "extract_page_with_vision", fake)
+    items, _ = build_doc_items_vision(sample_pdf_path)
+    text = next(i for i in items if i["kind"] == "text" and i["text"].startswith("ตาชั่ง"))
+    assert text["unsure"] == ["ตาชั่งชีวิต"]
+
+
 def test_build_doc_items_vision_calls_progress_once_per_page(sample_pdf_path, monkeypatch):
     from pipeline.main_vision import build_doc_items_vision
 

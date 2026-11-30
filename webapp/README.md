@@ -67,6 +67,31 @@ details, and known limitations.
 
 ## Setup
 
+### Windows (PowerShell)
+
+From the repository root, run:
+
+```powershell
+cd webapp
+.\start.cmd -Setup
+```
+
+This creates `.venv`, installs the Python dependencies, and starts the app at
+http://127.0.0.1:8000/. Keep the terminal open; Ctrl+C stops the server. On later
+runs, use `.\start.cmd` (or double-click it). Add `-Reload` for development or
+`-Port 8001` to use a different port. If you are already in `webapp`, skip
+`cd webapp`.
+
+The launcher uses `.venv\Scripts\python.exe -m uvicorn`, so environment
+activation and a global `uvicorn` command are unnecessary. It loads `.env` if
+present. Scanned-PDF OCR also needs Tesseract with `eng`, `tha`, and `chi_sim`
+language data; video generation needs FFmpeg. The launcher discovers native
+tools on PATH, in the standard Tesseract installation directories, or in
+`webapp/.tools/tesseract` and `webapp/.tools/ffmpeg/bin`. Language data in
+`webapp/.tools/tessdata`, if present, is used through `TESSDATA_PREFIX`.
+
+### Linux / macOS (Python setup)
+
 ```bash
 cd webapp
 python3 -m venv .venv && source .venv/bin/activate

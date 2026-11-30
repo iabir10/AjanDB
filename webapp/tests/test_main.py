@@ -1,5 +1,6 @@
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import db, main as main_module, originals, sources
@@ -44,6 +45,42 @@ def _generate_and_wait(client, timeout=10, **kwargs):
             return poll
         time.sleep(0.05)
     raise TimeoutError(f"content-generation job {job_id} did not finish within {timeout}s")
+
+
+def test_pages_carry_a_content_security_policy_without_inline_scripts(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    csp = resp.headers["content-security-policy"]
+    script_src = next(d for d in csp.split(";") if d.strip().startswith("script-src"))
+    assert "'unsafe-inline'" not in script_src and "'unsafe-eval'" not in script_src
+    assert "object-src 'none'" in csp
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_api_responses_are_nosniff(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    resp = client.get("/api/books")
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+
+def test_frontend_files_always_revalidate_so_an_update_is_picked_up(tmp_path, monkeypatch):
+    """Regression: with no Cache-Control, a browser kept running a cached
+    old app.js against the updated backend - the Model dropdown came up
+    empty until a hard refresh."""
+    client = _client(tmp_path, monkeypatch)
+    for path in ("/", "/app.js", "/render.js", "/style.css"):
+        resp = client.get(path)
+        assert resp.status_code == 200, path
+        assert resp.headers.get("cache-control") == "no-cache", path
+        assert "etag" in resp.headers, path  # what the revalidation compares against
+
+
+def test_frontend_loads_render_helpers_before_app(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    html = client.get("/").text
+    assert html.index('src="render.js"') < html.index('src="app.js"')
+    assert client.get("/render.js").status_code == 200
 
 
 def test_upload_and_search_roundtrip(tmp_path, monkeypatch):
@@ -130,10 +167,71 @@ def test_upload_unknown_job_id_returns_404(tmp_path, monkeypatch):
 
 def test_resolve_client_key_picks_matching_provider():
     resolve = main_module._resolve_client_key
-    assert resolve(None, "ak", "ok") == "ak"  # default provider is anthropic
-    assert resolve("anthropic", "ak", "ok") == "ak"
-    assert resolve("openai", "ak", "ok") == "ok"
-    assert resolve("openai", "ak", None) is None
+    assert resolve(None, "sk-ant-ak", "sk-ok") == "sk-ant-ak"  # default provider is anthropic
+    assert resolve("anthropic", "sk-ant-ak", "sk-ok") == "sk-ant-ak"
+    assert resolve("openai", "sk-ant-ak", "sk-ok") == "sk-ok"
+    assert resolve("openai", "sk-ant-ak", None) is None
+
+
+PASTED_TERMINAL_TEXT = "Resolving deltas: 100% (12/12), done."
+
+
+@pytest.mark.parametrize("provider,key,message", [
+    ("openai", PASTED_TERMINAL_TEXT, "spaces or line breaks"),
+    ("openai", "Resolving", "starts with 'Resolvin'"),
+    ("openai", "sk-ant-api03-abc", "looks like an Anthropic key"),
+    ("anthropic", "sk-proj-abc", "looks like an OpenAI key"),
+    ("anthropic", "sk-ant-api03-abc\nsk-ant-api03-def", "spaces or line breaks"),
+])
+def test_check_client_key_explains_obvious_paste_mistakes(provider, key, message):
+    with pytest.raises(main_module.InvalidClientKey, match=message):
+        main_module._check_client_key(provider, key)
+
+
+def test_check_client_key_accepts_real_key_shapes_and_trims_whitespace():
+    check = main_module._check_client_key
+    assert check("openai", "  sk-proj-abc123\n") == "sk-proj-abc123"
+    assert check("openai", "sk-svcacct-abc") == "sk-svcacct-abc"
+    assert check("anthropic", "sk-ant-api03-abc") == "sk-ant-api03-abc"
+    assert check("anthropic", "   ") is None and check("openai", None) is None
+
+
+def test_upload_rejects_pasted_terminal_text_as_an_openai_key_up_front(tmp_path, monkeypatch):
+    """Regression for the 'Error code: 401 ... Incorrect API key provided:
+    Resolvin...' report: the request now fails immediately with a message
+    saying what's wrong, and no job (or provider call) is started."""
+    client = _client(tmp_path, monkeypatch)
+    started = []
+    monkeypatch.setattr(main_module.threading, "Thread", lambda *a, **kw: started.append(1))
+    resp = client.post(
+        "/api/upload",
+        files={"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")},
+        data={"engine": "vision", "provider": "openai", "openai_api_key": PASTED_TERMINAL_TEXT})
+    assert resp.status_code == 400
+    assert "OpenAI key" in resp.json()["detail"] and "spaces or line breaks" in resp.json()["detail"]
+    assert started == []
+
+
+def test_a_malformed_key_for_the_unused_provider_is_ignored(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    resp = _upload_and_wait(
+        client,
+        files={"file": ("notes.txt", b"plain text", "text/plain")},
+        data={"engine": "vision", "provider": "anthropic", "anthropic_api_key": "sk-ant-ok",
+              "openai_api_key": PASTED_TERMINAL_TEXT})
+    assert resp.status_code == 200, resp.text
+
+
+def test_generate_image_reports_a_malformed_openai_key_as_a_job_error(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    called = []
+    monkeypatch.setattr(main_module.content_studio, "generate_image", lambda *a, **kw: called.append(1))
+    resp = _generate_and_wait(client, json={
+        "instruction": "a topic", "output_mode": "generative", "generative_mode": "image",
+        "openai_api_key": PASTED_TERMINAL_TEXT})
+    assert resp.status_code == 400
+    assert "OpenAI key" in resp.json()["detail"]
+    assert called == []
 
 
 def test_upload_vision_engine_succeeds_with_browser_supplied_key(tmp_path, monkeypatch):
@@ -159,10 +257,10 @@ def test_upload_vision_engine_succeeds_with_browser_supplied_key(tmp_path, monke
         resp = _upload_and_wait(
             client,
             files={"file": ("blank.pdf", f, "application/pdf")},
-            data={"engine": "vision", "anthropic_api_key": "browser-key-123"},
+            data={"engine": "vision", "anthropic_api_key": "sk-ant-browser-key-123"},
         )
     assert resp.status_code == 200
-    assert captured["api_key"] == "browser-key-123"
+    assert captured["api_key"] == "sk-ant-browser-key-123"
 
 
 def test_upload_pdf_with_vision_engine_returns_503_without_api_key(tmp_path, monkeypatch):
@@ -186,6 +284,82 @@ def test_upload_pdf_with_vision_engine_returns_503_without_api_key(tmp_path, mon
     assert "ANTHROPIC_API_KEY" in resp.json()["detail"]
 
 
+def test_models_endpoint_lists_the_catalog_and_defaults(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    body = client.get("/api/models").json()
+    assert [p["id"] for p in body["providers"]] == ["anthropic", "openai"]
+    for provider in ("anthropic", "openai"):
+        ids = [m["id"] for m in body["models"][provider]]
+        assert body["defaults"][provider] == ids[0]
+        for entry in body["models"][provider]:
+            # Short enough that the dropdown fits beside its "Model" label (a
+            # long label once pushed it onto a line of its own); the detail
+            # belongs in the description shown under the picker.
+            assert len(entry["label"]) <= 40, entry["label"]
+            assert entry["description"], entry["id"]
+    assert body["defaults"] == {"anthropic": "claude-opus-5-5", "openai": "gpt-6.2-sol"}
+    assert body["checked"]  # the list's age is shown under the picker
+    every_id = {m["id"] for entries in body["models"].values() for m in entries}
+    # OpenAI shuts GPT-4o / GPT-4.1 down on 14 Jan 2027 - never offer them.
+    assert not any(i.startswith(("gpt-4o", "gpt-4.1", "gpt-5")) for i in every_id)
+    assert {"claude-fable-5-2", "gpt-6.2-astra"} <= every_id  # each provider's most capable
+    assert body["retiring"] and not any(main_module.models.is_retiring(i) for i in every_id)
+
+
+@pytest.mark.parametrize("model_id,retiring", [
+    ("gpt-4o", True), ("gpt-4o-mini", True), ("gpt-4o-2024-11-20", True), ("gpt-4.1-mini", True),
+    ("gpt-5", True), ("gpt-5-nano", True), ("o3-pro", True), ("GPT-4o ", True),
+    ("gpt-5.4", False), ("gpt-6.2-sol", False), ("gpt-6-luna", False), ("o4-mini", False),
+    ("claude-opus-5-5", False), ("", False), (None, False),
+])
+def test_is_retiring_covers_a_family_but_not_other_versions(model_id, retiring):
+    assert main_module.models.is_retiring(model_id) is retiring
+
+
+def test_upload_pdf_with_vision_engine_passes_the_chosen_model_through(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    captured = {}
+
+    def fake_pdf_to_markdown_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200, progress=None):
+        captured["provider"], captured["model"] = provider, model
+        return [{"page_number": 1, "markdown": "vision text", "confidence": 90.0, "needs_review": False}]
+
+    monkeypatch.setattr(main_module.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
+    import pymupdf as fitz
+    doc = fitz.open()
+    doc.new_page()
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    resp = _upload_and_wait(
+        client, files={"file": ("blank.pdf", pdf_bytes, "application/pdf")},
+        data={"engine": "vision", "provider": "anthropic", "model": "  claude-opus-5-5 ",
+              "anthropic_api_key": "sk-ant-browser-key-123"})
+    assert resp.status_code == 200, resp.text
+    assert captured == {"provider": "anthropic", "model": "claude-opus-5-5"}
+
+
+def test_review_start_passes_the_chosen_model_through(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    captured = {}
+
+    def fake_start(pdf_path, filename, **kwargs):
+        captured.update(kwargs)
+        import os
+        os.unlink(pdf_path)
+        return {"session_id": "s", "total_pages": 1, "page": {}, "log": []}
+
+    monkeypatch.setattr(main_module.review, "start", fake_start)
+    resp = client.post("/api/review/start", files={"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")},
+                       data={"engine": "vision", "provider": "openai", "model": "gpt-4.1",
+                             "openai_api_key": "sk-browser"})
+    assert resp.status_code == 200, resp.text
+    assert (captured["provider"], captured["model"]) == ("openai", "gpt-4.1")
+    # Blank -> None, so the provider's default applies downstream.
+    resp = client.post("/api/review/start", files={"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")},
+                       data={"engine": "vision", "provider": "openai", "model": "   ", "openai_api_key": "sk-browser"})
+    assert resp.status_code == 200 and captured["model"] is None
+
+
 def test_upload_pdf_with_vision_engine_passes_dpi_through(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     captured = {}
@@ -207,7 +381,7 @@ def test_upload_pdf_with_vision_engine_passes_dpi_through(tmp_path, monkeypatch)
         resp = _upload_and_wait(
             client,
             files={"file": ("blank.pdf", f, "application/pdf")},
-            data={"engine": "vision", "anthropic_api_key": "browser-key-123", "dpi": "500"},
+            data={"engine": "vision", "anthropic_api_key": "sk-ant-browser-key-123", "dpi": "500"},
         )
     assert resp.status_code == 200
     assert captured["dpi"] == 500
@@ -233,7 +407,7 @@ def test_upload_pdf_with_vision_engine_reports_out_of_range_dpi_as_a_job_error(t
         resp = _upload_and_wait(
             client,
             files={"file": ("blank.pdf", f, "application/pdf")},
-            data={"engine": "vision", "anthropic_api_key": "browser-key-123", "dpi": "99"},
+            data={"engine": "vision", "anthropic_api_key": "sk-ant-browser-key-123", "dpi": "99"},
         )
     assert resp.status_code == 400
     assert "dpi" in resp.json()["detail"]
@@ -400,10 +574,10 @@ def test_generate_text_mode_succeeds_with_browser_supplied_key(tmp_path, monkeyp
     resp = _generate_and_wait(
         client,
         json={"instruction": "compile a book about raising a child", "output_mode": "generative",
-              "anthropic_api_key": "browser-key-456"},
+              "anthropic_api_key": "sk-ant-browser-key-456"},
     )
     assert resp.status_code == 200, resp.text
-    assert captured["api_key"] == "browser-key-456"
+    assert captured["api_key"] == "sk-ant-browser-key-456"
     assert captured["mode"] == "text"  # default generative_mode
     assert resp.json()["kind"] == "text"
 
@@ -426,7 +600,7 @@ def test_generate_flow_mode_passes_flow_as_the_compile_book_mode(tmp_path, monke
     resp = _generate_and_wait(
         client,
         json={"instruction": "raising a child", "output_mode": "generative", "generative_mode": "flow",
-              "anthropic_api_key": "fake"},
+              "anthropic_api_key": "sk-ant-fake"},
     )
     assert resp.status_code == 200, resp.text
     assert captured["mode"] == "flow"
@@ -459,12 +633,12 @@ def test_generate_image_mode_calls_content_studio_and_returns_its_result(tmp_pat
     resp = _generate_and_wait(
         client,
         json={"instruction": "a peaceful forest", "output_mode": "generative", "generative_mode": "image",
-              "openai_api_key": "browser-openai-key"},
+              "openai_api_key": "sk-browser-openai-key"},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["kind"] == "image"
     assert resp.json()["image_url"] == "/generated-images/abc.png"
-    assert captured["api_key"] == "browser-openai-key"
+    assert captured["api_key"] == "sk-browser-openai-key"
 
 
 def test_generate_image_mode_uses_openai_key_regardless_of_provider(tmp_path, monkeypatch):
@@ -482,10 +656,10 @@ def test_generate_image_mode_uses_openai_key_regardless_of_provider(tmp_path, mo
     resp = _generate_and_wait(
         client,
         json={"instruction": "a peaceful forest", "output_mode": "generative", "generative_mode": "image",
-              "provider": "anthropic", "anthropic_api_key": "claude-key", "openai_api_key": "openai-key"},
+              "provider": "anthropic", "anthropic_api_key": "sk-ant-claude-key", "openai_api_key": "sk-openai-key"},
     )
     assert resp.status_code == 200, resp.text
-    assert captured["api_key"] == "openai-key"
+    assert captured["api_key"] == "sk-openai-key"
 
 
 def test_generate_image_mode_returns_503_when_content_studio_raises_runtime_error(tmp_path, monkeypatch):
@@ -517,14 +691,14 @@ def test_generate_video_mode_calls_content_studio_and_returns_its_result(tmp_pat
     resp = _generate_and_wait(
         client,
         json={"instruction": "a short lesson", "output_mode": "generative", "generative_mode": "video",
-              "anthropic_api_key": "claude-key", "openai_api_key": "openai-key",
+              "anthropic_api_key": "sk-ant-claude-key", "openai_api_key": "sk-openai-key",
               "azure_speech_key": "azure-key", "azure_speech_region": "eastus"},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["kind"] == "video"
     assert resp.json()["video_url"] == "/generated-videos/abc.mp4"
-    assert captured["text_api_key"] == "claude-key"
-    assert captured["image_api_key"] == "openai-key"
+    assert captured["text_api_key"] == "sk-ant-claude-key"
+    assert captured["image_api_key"] == "sk-openai-key"
     assert captured["azure_speech_key"] == "azure-key"
     assert captured["azure_speech_region"] == "eastus"
 
@@ -742,7 +916,7 @@ def test_verify_returns_diff_and_agreement_ratio(tmp_path, monkeypatch):
 
     monkeypatch.setattr(main_module.review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
 
-    resp = client.post(f"/api/review/{session_id}/verify", json={"provider": "openai", "openai_api_key": "fake"})
+    resp = client.post(f"/api/review/{session_id}/verify", json={"provider": "openai", "openai_api_key": "sk-fake"})
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["provider"] == "openai"
@@ -769,10 +943,33 @@ def test_verify_uses_matching_provider_api_key(tmp_path, monkeypatch):
 
     resp = client.post(
         f"/api/review/{session_id}/verify",
-        json={"provider": "openai", "anthropic_api_key": "ak", "openai_api_key": "ok"},
+        json={"provider": "openai", "anthropic_api_key": "sk-ant-ak", "openai_api_key": "sk-ok"},
     )
     assert resp.status_code == 200, resp.text
-    assert captured["api_key"] == "ok"
+    assert captured["api_key"] == "sk-ok"
+
+
+def test_verify_sends_the_chosen_model_trimmed_and_names_it(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    session_id = _start_review(client).json()["session_id"]
+    asked = []
+
+    def fake_pdf_to_markdown_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200):
+        asked.append(model)
+        return [{"page_number": 1, "markdown": "second opinion text", "confidence": 90.0,
+                  "needs_review": False, "flagged_snippets": []}]
+
+    monkeypatch.setattr(main_module.review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
+
+    resp = client.post(f"/api/review/{session_id}/verify",
+                       json={"provider": "openai", "model": "  gpt-6-luna  ", "openai_api_key": "sk-fake"})
+    assert resp.status_code == 200, resp.text
+    assert asked == ["gpt-6-luna"]
+    assert resp.json()["model"] == "gpt-6-luna"
+
+    blank = client.post(f"/api/review/{session_id}/verify",
+                        json={"provider": "openai", "model": "  ", "openai_api_key": "sk-fake"})
+    assert blank.json()["model"] == main_module.models.DEFAULT_MODEL_BY_PROVIDER["openai"]  # blank -> default
 
 
 def test_verify_returns_503_without_matching_api_key(tmp_path, monkeypatch):
@@ -1283,6 +1480,17 @@ def test_tts_endpoint_passes_browser_supplied_key_through(tmp_path, monkeypatch)
     assert captured == {"region": "eastus", "api_key": "browser-key"}
 
 
+def test_tts_endpoint_rejects_a_region_that_is_not_an_azure_region_id(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    sent = []
+    monkeypatch.setattr(main_module.tts.requests, "post", lambda *a, **kw: sent.append(a))
+    monkeypatch.setenv("AZURE_SPEECH_KEY", "server-key")
+    resp = client.post("/api/tts", json={"text": "Uncached text", "azure_speech_region": "review.invalid/"})
+    assert resp.status_code == 400
+    assert "region" in resp.json()["detail"]
+    assert sent == []  # the server's key never left the process
+
+
 def test_audio_endpoint_serves_cached_file(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     import os
@@ -1301,3 +1509,111 @@ def test_audio_endpoint_404_for_missing_file(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     resp = client.get("/audio/does-not-exist.mp3")
     assert resp.status_code == 404
+
+
+def test_generate_sends_the_chosen_model_trimmed(tmp_path, monkeypatch):
+    """The Data Generation tab's model picker: the id arrives trimmed, and a
+    blank one means the provider's default (None), as for upload and verify."""
+    client = _client(tmp_path, monkeypatch)
+    _upload_and_wait(client, files={"file": ("parenting.txt", b"Tips on how to raise a child.", "text/plain")})
+    captured = []
+
+    def fake_compile_book(instruction, conn, provider=None, model=None, api_key=None, **kwargs):
+        captured.append((provider, model))
+        return {"markdown": "book", "sources": [], "provider": provider, "model": model or "default-model"}
+
+    monkeypatch.setattr(main_module.book_compiler, "compile_book", fake_compile_book)
+    for sent in ("  claude-haiku-5-5  ", "   "):
+        resp = _generate_and_wait(client, json={
+            "instruction": "raising a child", "output_mode": "generative", "provider": "anthropic",
+            "model": sent, "anthropic_api_key": "sk-ant-fake"})
+        assert resp.status_code == 200, resp.text
+    assert captured == [("anthropic", "claude-haiku-5-5"), ("anthropic", None)]
+    assert resp.json()["model"] == "default-model"  # the result names who wrote it
+
+
+def test_engines_setting_offers_only_the_vision_model(tmp_path, monkeypatch):
+    """AJANDB_ENGINES=vision: a deployment that reads every scan with a
+    vision model. The picker is told, a request without an engine gets the
+    vision model, and Classical OCR is refused rather than run by mistake."""
+    import os
+
+    client = _client(tmp_path, monkeypatch)
+    assert client.get("/api/models").json()["engines"] == ["classical", "vision"]  # the default
+
+    monkeypatch.setenv("AJANDB_ENGINES", "vision")
+    assert client.get("/api/models").json()["engines"] == ["vision"]
+    started = {}
+
+    def fake_start(pdf_path, filename, **kwargs):
+        started.update(kwargs)
+        os.unlink(pdf_path)
+        return {"session_id": "s", "total_pages": 1, "page": {}, "log": []}
+
+    monkeypatch.setattr(main_module.review, "start", fake_start)
+    pdf = {"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")}
+    resp = client.post("/api/review/start", files=pdf, data={"anthropic_api_key": "sk-ant-browser"})
+    assert resp.status_code == 200, resp.text
+    assert started["engine"] == "vision"
+
+    for route in ("/api/review/start", "/api/upload"):
+        resp = client.post(route, files=pdf, data={"engine": "classical"})
+        assert resp.status_code == 400, route
+        assert resp.json()["detail"] == "Classical OCR is switched off on this server - use the vision model instead."
+
+
+def test_upload_without_an_engine_gets_the_servers_default(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    monkeypatch.setenv("AJANDB_ENGINES", " Vision , classical")  # order = default first
+    used = []
+
+    def fake_convert(path, filename, engine=None, **kwargs):
+        used.append(engine)
+        return [{"page_number": 1, "markdown": "text", "confidence": 90, "needs_review": False}]
+
+    monkeypatch.setattr(main_module.convert, "convert_to_markdown", fake_convert)
+    resp = _upload_and_wait(client, files={"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")},
+                            data={"anthropic_api_key": "sk-ant-browser", "category": "Talks"})
+    assert resp.status_code == 200, resp.text
+    assert used == ["vision"]
+    assert client.get("/api/models").json()["engines"] == ["vision", "classical"]
+
+
+def test_review_start_keeps_the_server_answering_while_page_1_converts(tmp_path, monkeypatch):
+    """Finding 8: page 1 of a review was converted on the event loop itself,
+    so a vision-model call (often half a minute) froze every other request -
+    another tester's pages, polls, everything. It now runs in a worker
+    thread: a second request is answered while page 1 is still being read."""
+    import asyncio
+    import os
+    import time
+
+    import httpx
+
+    _client(tmp_path, monkeypatch)  # the throwaway database
+    timeline = {}
+
+    def slow_start(pdf_path, filename, **kwargs):
+        timeline["began"] = time.monotonic()
+        time.sleep(0.6)  # page 1 at the vision model
+        timeline["ended"] = time.monotonic()
+        os.unlink(pdf_path)
+        return {"session_id": "s", "total_pages": 1, "page": {}, "log": []}
+
+    monkeypatch.setattr(main_module.review, "start", slow_start)
+
+    async def two_testers():
+        transport = httpx.ASGITransport(app=main_module.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            review = asyncio.create_task(client.post(
+                "/api/review/start", files={"file": ("scan.pdf", b"%PDF-1.4", "application/pdf")}))
+            # (With the conversion on the event loop, this loop couldn't even
+            # run again until page 1 was done.)
+            while "began" not in timeline:
+                await asyncio.sleep(0.01)
+            other = await client.get("/api/models")  # the other tester does anything at all
+            timeline["answered"] = time.monotonic()
+            return (await review).status_code, other.status_code
+
+    assert asyncio.run(two_testers()) == (200, 200)
+    assert timeline["answered"] < timeline["ended"], "the other request waited for page 1"

@@ -182,3 +182,82 @@ def test_process_pdf_stop_on_error_raises_and_halts(tmp_path):
     finally:
         conn.close()
     assert docs == []  # first range failed before any insert happened
+
+
+def _different_copy(pdf_path, tmp_path, name):
+    """Same file name and page count as `pdf_path`, different bytes."""
+    import os
+    os.makedirs(tmp_path / "other", exist_ok=True)
+    dest = str(tmp_path / "other" / name)
+    with open(pdf_path, "rb") as src, open(dest, "wb") as out:
+        out.write(src.read() + b"\n% a different scan of the same length\n")
+    return dest
+
+
+def test_a_different_file_with_the_same_name_becomes_its_own_book(tmp_path):
+    pdf_path = _make_pdf(tmp_path)
+    db_path = str(tmp_path / "test.sqlite3")
+    chunked_upload.process_pdf(pdf_path, db_path=db_path, chunk_size=3, langs="eng+tha")
+
+    messages = []
+    result = chunked_upload.process_pdf(
+        _different_copy(pdf_path, tmp_path, "sample.pdf"), db_path=db_path, chunk_size=3,
+        langs="eng+tha", progress=messages.append)
+
+    assert result["book_name"] == "sample (2).pdf"
+    assert any("saving this one as sample (2).pdf" in m for m in messages)
+    conn = db.get_connection(db_path)
+    try:
+        assert sorted(b["source_filename"] for b in db.list_books(conn)) == ["sample (2).pdf", "sample.pdf"]
+    finally:
+        conn.close()
+
+
+def test_resume_ignores_progress_recorded_for_different_file_content(tmp_path):
+    """Regression: state was keyed only by the file's path, so replacing the
+    file at that path and running --resume skipped ranges of the new file."""
+    pdf_path = _make_pdf(tmp_path)
+    db_path = str(tmp_path / "test.sqlite3")
+    chunked_upload.process_pdf(pdf_path, db_path=db_path, chunk_size=1, langs="eng+tha")
+
+    replaced = _different_copy(pdf_path, tmp_path, "sample.pdf")
+    import shutil
+    shutil.copy(replaced, pdf_path)  # same path, new content
+
+    messages = []
+    result = chunked_upload.process_pdf(
+        pdf_path, db_path=db_path, chunk_size=1, langs="eng+tha", resume=True, progress=messages.append)
+    assert any("the file has changed" in m for m in messages)
+    assert len(result["chunk_ids"]) == 3  # every range processed for the new content
+
+
+def test_resume_ignores_progress_recorded_against_another_database(tmp_path):
+    pdf_path = _make_pdf(tmp_path)
+    chunked_upload.process_pdf(pdf_path, db_path=str(tmp_path / "a.sqlite3"), chunk_size=1, langs="eng+tha")
+
+    messages = []
+    result = chunked_upload.process_pdf(
+        pdf_path, db_path=str(tmp_path / "b.sqlite3"), chunk_size=1, langs="eng+tha",
+        resume=True, progress=messages.append)
+    assert any("a different database" in m for m in messages)
+    assert len(result["chunk_ids"]) == 3
+
+
+def test_resuming_a_run_from_before_content_hashes_continues_the_same_book(tmp_path):
+    import json
+    pdf_path = _make_pdf(tmp_path)
+    db_path = str(tmp_path / "test.sqlite3")
+    chunked_upload.process_pdf(pdf_path, db_path=db_path, chunk_size=1, langs="eng+tha")
+    # Rewrite the state and DB as an older version of this script left them:
+    # one range done, no content hash recorded anywhere.
+    conn = db.get_connection(db_path)
+    conn.execute("DELETE FROM book_sources")
+    conn.execute("DELETE FROM documents WHERE page_number > 1")
+    conn.commit()
+    conn.close()
+    with open(chunked_upload._state_path(pdf_path), "w") as f:
+        json.dump({"done_ranges": [[0, 1]]}, f)
+
+    result = chunked_upload.process_pdf(pdf_path, db_path=db_path, chunk_size=1, langs="eng+tha", resume=True)
+    assert result["book_name"] == "sample.pdf"
+    assert len(result["chunk_ids"]) == 2

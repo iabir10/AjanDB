@@ -122,14 +122,56 @@ def _save_image_as_jpg(image_bytes: bytes) -> str:
     return f"{IMAGES_URL_PREFIX}/{filename}"
 
 
+# The score given to a word the vision model listed as "unsure" (capped at
+# its block's own score): low enough to be marked red for review.
+UNSURE_CONFIDENCE = 50.0
+
+
+def _unsure_phrases(value, text: str) -> list[str]:
+    """The vision model's "unsure" list for a block (see vision_ocr.PROMPT),
+    kept only where each entry really is a piece of the block's text - the
+    review UI finds and marks them by exact match. Order kept, duplicates
+    dropped; anything that isn't a non-empty string is ignored."""
+    phrases = []
+    for entry in value if isinstance(value, list) else []:
+        if not isinstance(entry, str):
+            continue
+        phrase = _clean(entry).strip()
+        if phrase and phrase in text and phrase not in phrases:
+            phrases.append(phrase)
+    return phrases
+
+
+def _as_confidence(value) -> float | None:
+    """A per-span score as a number in 0-100, or None. The vision engine's
+    score is whatever the model wrote into its JSON, so a string, a 0-1
+    fraction, or an out-of-range number must not break a page."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    if score != score:  # NaN
+        return None
+    if 0 < score <= 1:
+        score *= 100  # a model that answered as a fraction
+    return round(min(100.0, max(0.0, score)), 1)
+
+
 def items_to_chunks(doc_items: list[dict]) -> list[dict]:
     """Turns one PDF's ordered content items into one chunk per page. Images,
     handwriting, and low-confidence OCR regions are embedded as real images
     (see module docstring) rather than transcribed or merely counted, each
     in its original reading-order position."""
     chunks = []
-    state = {"page": None, "lines": [], "confidences": [], "flagged_snippets": [],
-             "counts": {k: 0 for k in _FLAGGED_KINDS}}
+
+    def fresh_state(page):
+        return {"page": page, "lines": [], "confidences": [], "flagged_snippets": [],
+                "confidence_spans": [], "has_unsure": False,
+                "counts": {k: 0 for k in _FLAGGED_KINDS}}
+
+    state = fresh_state(None)
 
     def flush():
         if state["page"] is None:
@@ -141,6 +183,8 @@ def items_to_chunks(doc_items: list[dict]) -> list[dict]:
         needs_review = (
             any(counts[k] for k in _REVIEW_TRIGGER_KINDS)
             or (avg_confidence is not None and avg_confidence < CONFIDENCE_REVIEW_THRESHOLD)
+            # the model itself named words it isn't sure it read correctly
+            or state["has_unsure"]
         )
         chunks.append({
             "page_number": state["page"] + 1,
@@ -148,26 +192,70 @@ def items_to_chunks(doc_items: list[dict]) -> list[dict]:
             "confidence": avg_confidence,
             "needs_review": needs_review,
             "flagged_snippets": list(state["flagged_snippets"]),
+            # Every OCR'd/transcribed span with the engine's own score for it
+            # (0-100), plus the regions it couldn't read at all (score None,
+            # kind "handwriting"/"uncertain"), each with `box` - where on the
+            # page it sits, as fractions, or None - so the review UI can
+            # colour the *weak parts* of a page and outline them on the scan,
+            # rather than only report one average for the whole page. Text
+            # lifted straight from the PDF's text layer (score 100) is left
+            # out - there's nothing to doubt about it.
+            "confidence_spans": list(state["confidence_spans"]),
         })
 
     for item in doc_items:
         kind = item["kind"]
         if kind == "heading":
             flush()
-            state = {"page": item["page"], "lines": [], "confidences": [], "flagged_snippets": [],
-                      "counts": {k: 0 for k in _FLAGGED_KINDS}}
+            state = fresh_state(item["page"])
         elif kind == "text":
             text = _clean(item["text"]).strip()
-            confidence = item.get("confidence")
+            confidence = _as_confidence(item.get("confidence"))
+            line_parts = item.get("lines") or []
             if text:
                 state["lines"].append(text)
-                # confidence < 100 means it was OCR'd/guessed rather than
-                # lifted straight from the PDF's own text layer (which is
-                # always tagged 100 - see pipeline/main.py's build_doc_items)
-                # - exactly the text worth a human double-checking first.
-                if confidence is not None and confidence < 100:
-                    state["flagged_snippets"].append(text)
-            if confidence is not None:
+                if line_parts:
+                    # A paragraph rebuilt from OCR'd lines (pipeline/main.py):
+                    # each line keeps its own score and place, so a reviewer
+                    # still sees which line of the paragraph was the guess.
+                    for part in line_parts:
+                        part_text = _clean(part.get("text") or "").strip()
+                        part_confidence = _as_confidence(part.get("confidence"))
+                        if part_confidence is not None:
+                            state["confidences"].append(part_confidence)
+                        if part_text and part_text in text and part_confidence is not None \
+                                and part_confidence < 100:
+                            state["flagged_snippets"].append(part_text)
+                            state["confidence_spans"].append(
+                                {"text": part_text, "confidence": part_confidence, "kind": "text",
+                                 "box": part.get("box")})
+                else:
+                    # confidence < 100 means it was OCR'd/guessed rather than
+                    # lifted straight from the PDF's own text layer (which is
+                    # always tagged 100 - see pipeline/main.py's build_doc_items)
+                    # - exactly the text worth a human double-checking first.
+                    guessed = confidence is not None and confidence < 100
+                    if guessed:
+                        state["flagged_snippets"].append(text)
+                    unsure = _unsure_phrases(item.get("unsure"), text)
+                    if unsure:
+                        # The model named the exact words it isn't sure of
+                        # (vision engine): mark just those, not the whole
+                        # paragraph - one score for a paragraph says nothing
+                        # about *where* to look. Counted whatever the block's
+                        # own score says.
+                        state["has_unsure"] = True
+                        cap = confidence if confidence is not None else 100.0
+                        for phrase in unsure:
+                            if not guessed:
+                                state["flagged_snippets"].append(phrase)
+                            state["confidence_spans"].append(
+                                {"text": phrase, "confidence": min(cap, UNSURE_CONFIDENCE),
+                                 "kind": "unsure", "box": item.get("box")})
+                    elif guessed:
+                        state["confidence_spans"].append(
+                            {"text": text, "confidence": confidence, "kind": "text", "box": item.get("box")})
+            if confidence is not None and not line_parts:
                 state["confidences"].append(confidence)
         elif kind in _FLAGGED_KINDS:
             state["counts"][kind] += 1
@@ -181,6 +269,11 @@ def items_to_chunks(doc_items: list[dict]) -> list[dict]:
                 state["lines"].append(image_line)
                 if kind in _REVIEW_TRIGGER_KINDS:
                     state["flagged_snippets"].append(image_line)
+                    # Couldn't be read at all - the image stands in for the
+                    # text, and a human transcribes it. No score; `kind` says
+                    # why, and the review UI marks it as unreadable.
+                    state["confidence_spans"].append(
+                        {"text": image_line, "confidence": None, "kind": kind, "box": item.get("box")})
     flush()
     return chunks
 
@@ -206,7 +299,7 @@ def _chunk_plain_text(text: str, max_chars: int = PLAIN_TEXT_CHUNK_CHARS) -> lis
         packed = [text.strip() or "*[Empty file]*"]
     return [
         {"page_number": i + 1, "markdown": chunk, "confidence": None, "needs_review": False,
-         "flagged_snippets": []}
+         "flagged_snippets": [], "confidence_spans": []}
         for i, chunk in enumerate(packed)
     ]
 
@@ -275,9 +368,51 @@ def pdf_to_markdown_vision(pdf_path: str, provider: str = None, model: str = Non
 def docx_to_markdown(docx_path: str) -> list[dict]:
     from docx import Document
 
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
     doc = Document(docx_path)
-    paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-    return _chunk_plain_text("\n\n".join(paragraphs))
+    # Walks the body in document order rather than `doc.paragraphs`, which
+    # skips tables entirely - a file whose content was all in a table used
+    # to import as "*[Empty file]*".
+    parts: list[str] = []
+    for child in doc.element.body.iterchildren():
+        if child.tag.endswith("}p"):
+            text = Paragraph(child, doc).text.strip()
+            if text:
+                parts.append(text)
+        elif child.tag.endswith("}tbl"):
+            table_md = _docx_table_to_markdown(Table(child, doc))
+            if table_md:
+                parts.append(table_md)
+    pictures = len(doc.inline_shapes)
+    if pictures:
+        # Not extracted (yet) - said outright instead of silently dropped.
+        parts.append(f"*[{pictures} embedded image(s) in the original file were not imported]*")
+    return _chunk_plain_text("\n\n".join(parts))
+
+
+def _docx_table_to_markdown(table) -> str:
+    """A Word table as a markdown pipe table (first row as the header).
+    A merged cell repeats in python-docx's row.cells; consecutive repeats
+    are collapsed so its text appears once."""
+    rows = []
+    for row in table.rows:
+        cells, previous = [], None
+        for cell in row.cells:
+            if previous is not None and cell._tc is previous:
+                continue
+            previous = cell._tc
+            cells.append(" ".join(cell.text.split()).replace("|", "\\|"))
+        rows.append(cells)
+    rows = [r for r in rows if any(r)]
+    if not rows:
+        return ""
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    lines = ["| " + " | ".join(r) + " |" for r in rows]
+    lines.insert(1, "| " + " | ".join(["---"] * width) + " |")
+    return "\n".join(lines)
 
 
 def text_to_markdown(text_path: str) -> list[dict]:

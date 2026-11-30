@@ -64,13 +64,16 @@ def test_synthesize_uses_access_token_and_ssml(monkeypatch):
         def raise_for_status(self):
             pass
 
-    def fake_post(url, headers=None, data=None, timeout=None):
+    def fake_post(url, headers=None, data=None, timeout=None, allow_redirects=True):
         if "issueToken" in url:
+            captured["token_url"] = url
             captured["token_headers"] = headers
+            captured["token_redirects"] = allow_redirects
             return _FakeResponse(text="fake-token")
         captured["tts_url"] = url
         captured["tts_headers"] = headers
         captured["tts_body"] = data
+        captured["tts_redirects"] = allow_redirects
         return _FakeResponse(content=b"fake-mp3-bytes")
 
     monkeypatch.setattr(tts.requests, "post", fake_post)
@@ -78,6 +81,39 @@ def test_synthesize_uses_access_token_and_ssml(monkeypatch):
     audio = tts.synthesize("สวัสดี", region="eastus", api_key="fake-key")
 
     assert audio == b"fake-mp3-bytes"
+    assert captured["token_url"] == "https://eastus.api.cognitive.microsoft.com/sts/v1.0/issueToken"
+    assert captured["tts_url"] == "https://eastus.tts.speech.microsoft.com/cognitiveservices/v1"
     assert captured["token_headers"]["Ocp-Apim-Subscription-Key"] == "fake-key"
     assert captured["tts_headers"]["Authorization"] == "Bearer fake-token"
     assert tts._VOICE_THAI in captured["tts_body"].decode("utf-8")
+    # A redirect must never carry the subscription key/token to another host.
+    assert captured["token_redirects"] is False and captured["tts_redirects"] is False
+
+
+@pytest.mark.parametrize("region,expected", [
+    ("eastus", "eastus"), ("southeastasia", "southeastasia"), ("East US", "eastus"),
+    ("  WestEurope ", "westeurope"), ("eastus2", "eastus2"),
+])
+def test_normalize_region_accepts_region_ids_and_display_names(region, expected):
+    assert tts.normalize_region(region) == expected
+
+
+@pytest.mark.parametrize("region", [
+    "review.invalid/", "evil.example.com#", "eastus.attacker.example", "user@evil.example",
+    "eastus:8443", "eastus?x=", "east-us", "", "a",
+])
+def test_normalize_region_rejects_anything_that_could_change_the_host(region):
+    with pytest.raises(ValueError):
+        tts.normalize_region(region)
+
+
+def test_synthesize_never_sends_the_key_for_a_malformed_region(monkeypatch):
+    """Regression: region "review.invalid/" used to produce a request to host
+    review.invalid carrying the Ocp-Apim-Subscription-Key header - with the
+    server's own key, when the browser supplied only a region."""
+    sent = []
+    monkeypatch.setattr(tts.requests, "post", lambda *a, **kw: sent.append((a, kw)))
+    monkeypatch.setenv("AZURE_SPEECH_KEY", "server-key")
+    with pytest.raises(ValueError):
+        tts.synthesize("hello", region="review.invalid/")
+    assert sent == []

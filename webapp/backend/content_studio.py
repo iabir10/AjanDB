@@ -61,6 +61,7 @@ def generate_image(instruction: str, conn, api_key: str = None, max_sources: int
     the library's matched source material for `instruction` (used only to
     build the image prompt - the image itself is new, generated content,
     not a reproduction of anything in the library)."""
+    api_key = api_key or os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError(
             "Image generation needs an OpenAI API key - Anthropic has no image-generation "

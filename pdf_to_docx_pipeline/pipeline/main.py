@@ -21,7 +21,7 @@ import argparse
 import sys
 import pymupdf as fitz
 
-from . import extract, ocr, handwriting, assemble
+from . import extract, ocr, handwriting, assemble, paragraphs
 
 
 def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
@@ -73,6 +73,33 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
             png_bytes = extract.render_page_for_ocr(pdf_path, block.page_number)
             result = ocr.process_scanned_page(png_bytes, langs=langs)
             lines, processed_img = result["lines"], result["processed"]
+            page_h, page_w = processed_img.shape[:2]
+            # Where on the page each OCR'd line sits, as fractions - lets the
+            # review UI outline a doubtful line on the scan itself.
+            box_of = lambda line: extract.normalized_box(line["bbox"], page_h, page_w)  # noqa: E731
+            # Tesseract reports lines; the page's paragraphs are rebuilt from
+            # their layout (see paragraphs.py) instead of one per line.
+            starts_paragraph = paragraphs.paragraph_starts([line["bbox"] for line in lines])
+            paragraph: list[dict] = []  # text lines of the paragraph being built
+
+            def flush_paragraph():
+                if not paragraph:
+                    return
+                text, pieces = paragraphs.join_lines([line["text"] for line in paragraph])
+                if text:
+                    boxes = [box_of(line) for line in paragraph]
+                    known = [b for b in boxes if b]
+                    doc_items.append({
+                        "kind": "text", "lang": ocr.tag_language(text), "text": text,
+                        "confidence": sum(line["confidence"] for line in paragraph) / len(paragraph),
+                        "box": [min(b[0] for b in known), min(b[1] for b in known),
+                                max(b[2] for b in known), max(b[3] for b in known)] if known else None,
+                        # Each line's own score and place, so a reviewer still
+                        # sees which *line* of a paragraph was a guess.
+                        "lines": [{"text": piece, "confidence": line["confidence"], "box": box}
+                                  for piece, line, box in zip(pieces, paragraph, boxes)],
+                    })
+                paragraph.clear()
 
             for pic_bytes in result["pictures"]:
                 pic_label = handwriting.classify_embedded_image(
@@ -84,7 +111,7 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
                     doc_items.append({"kind": "image", "image_bytes": pic_bytes})
                     stats["images"] += 1
 
-            for line in lines:
+            for line, starts in zip(lines, starts_paragraph):
                 if line["confidence"] < 40:
                     # Low enough that this almost certainly isn't clean
                     # printed text Tesseract actually read correctly - could
@@ -93,8 +120,9 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
                     # would be worse than the image itself: garbage
                     # characters look like real (wrong) data, whereas an
                     # image is honestly just "not yet transcribed".
+                    flush_paragraph()
                     crop = assemble.crop_to_png_bytes(processed_img, line["bbox"])
-                    doc_items.append({"kind": "uncertain", "image_bytes": crop})
+                    doc_items.append({"kind": "uncertain", "image_bytes": crop, "box": box_of(line)})
                     stats["low_confidence_regions"] += 1
                     continue
                 label = handwriting.classify_line(
@@ -102,14 +130,16 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
                     threshold=handwriting_threshold,
                 )
                 if label == "handwritten":
+                    flush_paragraph()
                     crop = assemble.crop_to_png_bytes(processed_img, line["bbox"])
-                    doc_items.append({"kind": "handwriting", "image_bytes": crop})
+                    doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box_of(line)})
                     stats["handwritten_lines"] += 1
                 else:
-                    lang = ocr.tag_language(line["text"])
-                    doc_items.append({"kind": "text", "lang": lang, "text": line["text"],
-                                       "confidence": line["confidence"]})
+                    if starts:
+                        flush_paragraph()
+                    paragraph.append(line)
                     stats["ocr_lines"] += 1
+            flush_paragraph()
 
     return doc_items, stats
 

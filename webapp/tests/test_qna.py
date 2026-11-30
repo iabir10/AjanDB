@@ -138,6 +138,86 @@ def test_retry_only_resends_failed_pages(tmp_path, monkeypatch):
     assert (doc["review"], doc["error"]) == (2, 0)
 
 
+def _blocking_claude(calls, release):
+    """A fake model call that stays 'in flight' until `release` is set - the
+    window in which a second job or a reviewer's save could interleave."""
+    def fake(full_page, crop, api_key):
+        calls.append(1)
+        assert release.wait(10), "test never released the fake model call"
+        return _fake_result()
+    return fake
+
+
+def _wait_for(predicate, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise TimeoutError("condition never became true")
+
+
+def test_retry_while_transcribing_reuses_the_running_job(tmp_path, monkeypatch):
+    """Regression: Retry during a running job used to start a second job that
+    picked the same still-'pending' pages and paid for them again."""
+    import threading
+    calls, release = [], threading.Event()
+    monkeypatch.setattr(qna, "_call_claude", _blocking_claude(calls, release))
+    client = _client(tmp_path, monkeypatch)
+    started = _upload(client, pages=1)
+    _wait_for(lambda: calls)  # the page's model call is now in flight
+
+    retries = [client.post(f"/api/qna/documents/{started['document_id']}/transcribe",
+                           json={"anthropic_api_key": "sk-ant-test"}).json() for _ in range(2)]
+    assert [r["job_id"] for r in retries] == [started["job_id"]] * 2
+    assert all(r["already_running"] for r in retries)
+
+    release.set()
+    assert _wait(client, started["job_id"]).json()["succeeded"] == 1
+    assert len(calls) == 1  # one paid call, not three
+
+    # Once that job has finished, Retry starts a fresh one again.
+    again = client.post(f"/api/qna/documents/{started['document_id']}/transcribe",
+                        json={"anthropic_api_key": "sk-ant-test"}).json()
+    assert again["job_id"] != started["job_id"] and again["already_running"] is False
+    _wait(client, again["job_id"])
+    assert len(calls) == 1  # nothing was left pending, so nothing was re-sent
+
+
+def test_late_transcription_never_overwrites_a_reviewers_save(tmp_path, monkeypatch):
+    import threading
+    calls, release = [], threading.Event()
+    monkeypatch.setattr(qna, "_call_claude", _blocking_claude(calls, release))
+    client = _client(tmp_path, monkeypatch)
+    started = _upload(client, pages=1)
+    _wait_for(lambda: calls)
+
+    page = client.get(f"/api/qna/documents/{started['document_id']}").json()["pages"][0]
+    saved = client.put(f"/api/qna/pages/{page['id']}", json={
+        "text": "typed by a human", "clean": "typed by a human", "fixes": "", "notes": "",
+        "status": "done"})
+    assert saved.status_code == 200, saved.text
+
+    release.set()
+    job = _wait(client, started["job_id"]).json()
+    assert any("discarded" in line for line in job["log"])
+    page = client.get(f"/api/qna/pages/{page['id']}").json()
+    assert (page["status"], page["text"]) == ("done", "typed by a human")
+
+
+def test_transcription_only_lands_on_pages_still_waiting_for_one(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.sqlite3"))
+    document_id = db.create_qna_document(conn, "slips.pdf", 2)
+    fields = dict(confidence="high", text="model", clean="model", fixes="", notes="", ai_json="{}")
+    page_one = db.list_qna_pages(conn, document_id)[0]
+    db.update_qna_page(conn, page_one["id"], "human", "human", "", "", "done")
+    assert db.save_qna_transcription(conn, document_id, 1, **fields) is False
+    assert db.set_qna_page_error(conn, document_id, 1, "boom") is False
+    assert db.get_qna_page(conn, page_one["id"])["text"] == "human"
+    assert db.set_qna_page_error(conn, document_id, 2, "boom") is True
+    assert db.save_qna_transcription(conn, document_id, 2, **fields) is True  # error -> retried OK
+
+
 def test_review_edit_mark_done_and_export(tmp_path, monkeypatch):
     monkeypatch.setattr(qna, "_call_claude", lambda full_page, crop, api_key: _fake_result())
     client = _client(tmp_path, monkeypatch)

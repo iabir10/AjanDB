@@ -1,12 +1,57 @@
+/* ==========================================================================
+   AjanDB stylesheet
+   1. Design tokens    2. Base    3. App header and API keys menu
+   4. Page layout and cards    5. Controls    6. Badges and menus
+   7. Library cards, search results, previews
+   The review panel, the editors and the QnA tab follow further down.
+   ========================================================================== */
+
+/* --- 1. Design tokens --- */
 :root {
   color-scheme: light dark;
-  --fg: #1a1a1a;
-  --bg: #fafafa;
-  --border: #ccc;
+
+  /* Neutrals: a soft cool-grey page with white panels on it. */
+  --bg: #f3f5f7;
+  --panel: #ffffff;        /* cards, inputs, menus */
+  --panel-2: #f8fafb;      /* card footers, insets, previews */
+  --surface: #edf0f3;      /* subtle fills: chips, hovers */
+  --fg: #1b222c;
+  --fg-muted: #586170;
+  --fg-subtle: #8a929f;
+  --border: #dde2e8;
+  --border-strong: #c7cdd5;
+
+  /* Brand: the deep green AjanDB has always used. */
   --accent: #2f5d50;
-  --danger: #a3402c;
-  --danger-bg: #fbeae6;
-  --surface: rgba(128, 128, 128, 0.12);
+  --accent-hover: #244a40;
+  --accent-fg: #ffffff;    /* text on an accent fill */
+  --accent-soft: #e5efea;
+  --accent-ring: rgba(47, 93, 80, 0.28);
+
+  /* Status: a text colour and a soft background for each. */
+  --danger: #b3261e;
+  --danger-bg: #fdecea;
+  --warning: #8f5300;
+  --warning-bg: #fff1d6;
+  --success: #1c7a4b;
+  --success-bg: #e2f3e9;
+  --info: #2a5c99;
+  --info-bg: #e6eef9;
+
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow: 0 1px 3px rgba(16, 24, 40, 0.07), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 16px 40px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.06);
+
+  /* Segoe UI and Leelawadee UI render Thai cleanly on Windows; Noto Sans Thai elsewhere. */
+  --font: "Segoe UI", "Leelawadee UI", "Noto Sans Thai", "Noto Sans", system-ui, -apple-system,
+    "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+
+  --content-width: 1040px;  /* forms and lists; the review panel breaks out wider */
+  --gutter: 1.25rem;
+
   /* The review panel's scanned-page and editable-text areas both size to
      this, so they stay equal-height and fit whatever's actually left of
      the device's viewport (dvh, not vh, since mobile browsers' address-bar
@@ -23,98 +68,107 @@
        twice (once per column) - shrunk accordingly so both plus the
        buttons below still fit a phone screen with reasonable scrolling. */
     --review-area-height: clamp(220px, calc(100dvh - 380px), 45dvh);
+    --gutter: 1rem;
   }
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --fg: #eee;
-    --bg: #1a1a1a;
-    --border: #444;
+    --bg: #101419;
+    --panel: #181e26;
+    --panel-2: #1c232c;
+    --surface: #232b35;
+    --fg: #e5e9ef;
+    --fg-muted: #a2abb8;
+    --fg-subtle: #78818f;
+    --border: #2a323d;
+    --border-strong: #3a4350;
     --accent: #7fb8a4;
-    --danger: #e08a73;
-    --danger-bg: #3a241f;
-    --surface: rgba(128, 128, 128, 0.18);
+    --accent-hover: #95c8b6;
+    --accent-fg: #0d1a15;
+    --accent-soft: #1c332c;
+    --accent-ring: rgba(127, 184, 164, 0.32);
+    --danger: #f2998f;
+    --danger-bg: #3a1e1c;
+    --warning: #f1bb63;
+    --warning-bg: #372a14;
+    --success: #7fd3a1;
+    --success-bg: #17301f;
+    --info: #93b8ee;
+    --info-bg: #182740;
+    --shadow-sm: none;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
   }
 }
 
+/* --- 2. Base --- */
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  padding: 0 1.25rem 3rem;
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: var(--font);
+  font-size: 0.9375rem;
+  line-height: 1.5;
   color: var(--fg);
   background: var(--bg);
-  max-width: 900px;
-  margin-inline: auto;
+  -webkit-font-smoothing: antialiased;
 }
 
-header {
-  padding: 1.5rem 0 1rem;
+main {
+  max-width: var(--content-width);
+  margin: 0 auto;
+  padding: 1.75rem var(--gutter) 4rem;
 }
 
-h1 { margin: 0 0 0.75rem; }
-
-nav {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
 }
 
-.tab-btn {
-  padding: 0.5rem 1rem;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-  border-radius: 6px;
-  font-size: 0.95rem;
+h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
 }
 
-.tab-btn.active {
-  background: var(--accent);
-  color: white;
-  border-color: var(--accent);
-}
+a { color: var(--accent); }
+strong { font-weight: 600; }
 
 .tab { display: none; }
 .tab.active { display: block; }
 
 .hint {
-  opacity: 0.75;
+  margin: 0;
+  color: var(--fg-muted);
   font-size: 0.9rem;
-  margin-top: 0;
 }
 
 .hint.small {
-  font-size: 0.8rem;
-  margin-top: 0.6rem;
+  margin-top: 0.5rem;
+  font-size: 0.82rem;
 }
 
 .hint code {
-  background: rgba(128, 128, 128, 0.18);
+  background: var(--surface);
   padding: 0.05rem 0.3rem;
   border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 0.85em;
 }
 
-.engine-row { margin-top: 0.75rem; }
-
-.engine-row label {
-  font-size: 0.85rem;
-  opacity: 0.85;
-}
-
-select {
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: inherit;
+.status {
+  min-height: 1.2em;
+  margin: 0.75rem 0 0;
   font-size: 0.9rem;
+  color: var(--fg-muted);
 }
-
-select:disabled { opacity: 0.5; }
+.status:empty {
+  min-height: 0;
+  margin: 0;
+}
 
 .row {
   display: flex;
@@ -123,338 +177,9 @@ select:disabled { opacity: 0.5; }
   align-items: center;
 }
 
-input[type="text"], textarea, input[type="file"] {
-  flex: 1;
-  min-width: 200px;
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: inherit;
-}
-
-textarea { width: 100%; }
-
-button {
-  padding: 0.5rem 1.1rem;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  color: white;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.95rem;
-}
-
-button:hover { opacity: 0.9; }
-
-.ghost {
-  background: transparent;
-  color: var(--fg);
-  border-color: var(--border);
-}
-
-.danger {
-  background: transparent;
-  color: var(--danger);
-  border-color: var(--danger);
-}
-
-.danger:hover {
-  background: var(--danger-bg);
-  opacity: 1;
-}
-
-a.ghost {
-  display: inline-block;
-  padding: 0.5rem 1.1rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-size: 0.95rem;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-#api-key-panel {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.75rem 1rem;
-  margin-top: 1rem;
-  background: var(--surface);
-}
-
-#api-key-panel summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-#api-key-panel .row { margin-top: 0.6rem; }
-
-#api-key-panel label {
-  font-size: 0.85rem;
-  opacity: 0.85;
-  min-width: 100px;
-}
-
-input[type="password"] {
-  flex: 1;
-  min-width: 200px;
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: inherit;
-}
-
-.status {
-  min-height: 1.2em;
-  font-size: 0.9rem;
-  opacity: 0.85;
-}
-
-.markdown-preview {
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: rgba(128, 128, 128, 0.12);
-  padding: 1rem;
-  border-radius: 8px;
-  max-height: 55vh;
-  overflow-y: auto;
-}
-
-.embedded-page-image {
-  display: block;
-  max-width: 100%;
-  max-height: 40vh;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  margin: 0.5rem 0;
-}
-
-.console {
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: #1a1a1a;
-  color: #b6f2b6;
-  font-family: ui-monospace, monospace;
-  font-size: 0.8rem;
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  max-height: 30vh;
-  overflow-y: auto;
-  margin: 0.5rem 0;
-}
-
-#search-results {
-  list-style: none;
-  padding: 0;
-}
-
-#search-results li {
-  padding: 0.75rem 0;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
-}
-
-mark {
-  background: #ffe08a;
-  color: #1a1a1a;
-  border-radius: 2px;
-}
-
-.chunk-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.75rem;
-  margin-top: 0.75rem;
-}
-
-.chunk-card.needs-review {
-  border-color: var(--danger);
-  background: var(--danger-bg);
-}
-
-.chunk-card .markdown-preview {
-  margin-top: 0.5rem;
-  max-height: 30vh;
-}
-
-.edit-chunk-btn {
-  margin-left: auto;
-  padding: 0.15rem 0.6rem;
-  font-size: 0.8rem;
-}
-
-.chunk-edit-form {
-  margin-top: 0.5rem;
-}
-
-.chunk-edit-textarea {
-  width: 100%;
-  min-height: 30vh;
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-  font-family: ui-monospace, monospace;
-  font-size: 0.9rem;
-  line-height: 1.5;
-}
-
-.chunk-edit-row {
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.book-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.75rem;
-  margin-top: 0.75rem;
-}
-
-.book-card.needs-review {
-  border-color: var(--danger);
-}
-
-.book-card .row {
-  margin-top: 0.6rem;
-}
-
-.book-chunks {
-  margin-top: 0.5rem;
-}
-
-.chunk-meta {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  align-items: center;
-  font-size: 0.85rem;
-  opacity: 0.85;
-}
-
-.doc-meta {
-  font-size: 0.8rem;
-  opacity: 0.75;
-  margin-left: 0.4rem;
-}
-
-.badge {
-  background: var(--danger);
-  color: white;
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  opacity: 1;
-}
-
-.badge-resumable {
-  background: var(--accent);
-}
-
-.label-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
-}
-
-.label-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
-
-.label-chip {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.1rem 0.3rem 0.1rem 0.6rem;
-  font-size: 0.8rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-}
-
-.label-remove-btn {
-  background: none;
-  border: none;
-  cursor: pointer;
-  color: inherit;
-  opacity: 0.6;
-  font-size: 0.9rem;
-  line-height: 1;
-  padding: 0 0.1rem;
-}
-
-.label-remove-btn:hover {
-  opacity: 1;
-}
-
-.label-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
-}
-
-.label-form select,
-.label-form input[type="text"] {
-  font-size: 0.85rem;
-  padding: 0.25rem 0.4rem;
-}
-
-.checkbox-label {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-.checkbox-label input[type="checkbox"] {
-  width: 1.1rem;
-  height: 1.1rem;
-}
-
-.checkbox-label:has(input:disabled) {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.radio-label {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-#chat-image-result img {
-  max-width: 100%;
-  max-height: 60vh;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  display: block;
-  margin-top: 0.5rem;
-}
-
-#chat-video-result video {
-  max-width: 360px;
-  max-height: 70vh;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  display: block;
-  margin-top: 0.5rem;
-}
-
-.hidden { display: none; }
+/* !important: plenty of elements set their own display (flex rows, chips,
+   buttons) and must still disappear when app.js adds .hidden. */
+.hidden { display: none !important; }
 
 .sr-only {
   position: absolute;
@@ -465,34 +190,962 @@ mark {
   white-space: nowrap;
 }
 
-.review-panel {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 1rem;
-  margin-top: 1rem;
+/* --- 3. App header and API keys menu --- */
+.app-header {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
 }
 
-.review-header {
+.app-header-inner {
+  max-width: 1800px;
+  margin: 0 auto;
+  padding: 0.65rem var(--gutter);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.75rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  flex: none;
+}
+.brand-mark rect { fill: var(--accent); }
+.brand-mark path {
+  fill: none;
+  stroke: var(--accent-fg);
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+
+.brand-name {
+  font-size: 1.1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.app-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+}
+
+.tab-btn {
+  min-height: 2.25rem;
+  padding: 0.45rem 0.85rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+.tab-btn:hover {
+  background: var(--surface);
+  color: var(--fg);
+}
+.tab-btn.active,
+.tab-btn.active:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.keys-menu {
+  position: relative;
+  margin-left: auto;
+}
+
+/* Phones: brand and API keys share the top row; the sections become one
+   row you can swipe along, rather than wrapping onto two. */
+@media (max-width: 700px) {
+  .app-header-inner { gap: 0.5rem 1rem; }
+  .brand { order: 1; }
+  .keys-menu { order: 2; }
+  .app-nav {
+    order: 3;
+    flex-wrap: nowrap;
+    width: calc(100% + 2 * var(--gutter));
+    margin: 0 calc(-1 * var(--gutter));
+    padding: 0 var(--gutter) 0.1rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tab-btn { flex: none; }
+}
+
+.keys-menu > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--fg);
+  font-size: 0.875rem;
+  font-weight: 550;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.keys-menu > summary::-webkit-details-marker { display: none; }
+.keys-menu > summary:hover,
+.keys-menu[open] > summary { background: var(--surface); }
+
+.key-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+}
+.key-dot.is-set { background: var(--success); }
+.key-dot.has-problem { background: var(--danger); }
+
+.key-summary {
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+.key-summary:empty { display: none; }
+
+.keys-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 60;
+  width: min(440px, calc(100vw - 2 * var(--gutter)));
+  padding: 1rem 1.1rem 1.1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+
+.keys-title {
+  margin: 0;
+  font-weight: 650;
+}
+
+.keys-popover .row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  margin-top: 0.85rem;
+}
+.keys-popover .keys-actions {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+}
+.keys-popover label {
+  font-size: 0.82rem;
+  font-weight: 550;
+  color: var(--fg-muted);
+}
+
+.key-hint {
+  font-size: 0.82rem;
+  color: var(--danger);
+}
+.key-hint:empty { display: none; }
+input[aria-invalid="true"] { border-color: var(--danger); }
+
+/* --- 4. Page layout and cards --- */
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+.page-head p {
+  margin: 0.4rem 0 0;
+  max-width: 72ch;
+  color: var(--fg-muted);
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 2rem 0 0.9rem;
+}
+.section-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.section-head .hint { margin-top: 0.25rem; }
+
+.count-pill {
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.count-pill:empty { display: none; }
+
+.card {
+  padding: 1.25rem 1.4rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.card + .card { margin-top: 1rem; }
+
+.card-section + .card-section {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.section-label {
+  display: block;
+  margin: 0 0 0.7rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+
+/* The bar along a card's bottom edge: a note on the left, its main action
+   on the right. Negative margins stretch it to the card's edges. */
+.card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  margin: 1.25rem -1.4rem -1.25rem;
+  padding: 0.85rem 1.4rem;
+  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.card-footer .hint.small {
+  flex: 1 1 18rem;
+  margin: 0;
+}
+.card-footer > button:last-child { margin-left: auto; }
+
+.engine-row { margin-top: 0.75rem; }
+.section-label + .engine-row { margin-top: 0; }
+
+.engine-row label,
+.field > label {
+  font-size: 0.875rem;
+  font-weight: 550;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.field-grow {
+  flex: 1 1 auto;
+}
+.field-grow > input { flex: 1; }
+
+.option-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.option-help {
+  display: block;
+  margin-top: 0.1rem;
+  color: var(--fg-muted);
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+
+/* --- 5. Controls --- */
+button,
+a.ghost,
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.25rem;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s;
+}
+button:hover,
+.btn:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+button:disabled:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.ghost,
+a.ghost {
+  background: var(--panel);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+.ghost:hover,
+a.ghost:hover,
+.ghost:disabled:hover {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+.ghost:disabled:hover { background: var(--panel); }
+
+.danger {
+  background: var(--panel);
+  color: var(--danger);
+  border-color: rgba(179, 38, 30, 0.4);
+}
+.danger:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+select,
+textarea {
+  min-height: 2.25rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+::placeholder { color: var(--fg-subtle); }
+input:disabled,
+select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="file"],
+textarea {
+  flex: 1;
+  min-width: 200px;
+}
+textarea { width: 100%; }
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.1rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238a929f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 12px;
+  cursor: pointer;
+}
+
+input[type="file"] {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--fg-muted);
+}
+input[type="file"]::file-selector-button {
+  margin-right: 0.85rem;
+  padding: 0.45rem 0.95rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+input[type="file"]::file-selector-button:hover { background: var(--surface); }
+
+input[type="checkbox"],
+input[type="radio"] {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.checkbox-label input[type="checkbox"] {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0.15rem 0 0;
+}
+.checkbox-label:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.radio-label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+/* A choice of one, as joined buttons (Data Generation's output mode). The
+   radio stays in the page - focusable, read by screen readers - just not
+   drawn. */
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-sm) + 3px);
+}
+.segmented .radio-label {
+  padding: 0.4rem 1rem;
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-weight: 550;
+}
+.segmented .radio-label:has(input:checked) {
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+}
+
+/* The same, as separate pills (what to generate). */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.chips .radio-label {
+  padding: 0.4rem 0.95rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 500;
+}
+.chips .radio-label:hover { background: var(--surface); }
+.chips .radio-label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.segmented input,
+.chips input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.segmented .radio-label:has(input:focus-visible),
+.chips .radio-label:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--accent-ring); }
+
+/* --- 6. Badges and menus --- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.badge-warn,
+.badge-needs-review {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: rgba(143, 83, 0, 0.22);
+}
+.badge-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: rgba(179, 38, 30, 0.22);
+}
+.badge-success {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: rgba(28, 122, 75, 0.22);
+}
+.badge-info {
+  background: var(--info-bg);
+  color: var(--info);
+  border-color: rgba(42, 92, 153, 0.22);
+}
+.badge-resumable {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(47, 93, 80, 0.22);
+}
+
+/* A drop-down built on <details>: no script needed to open it (app.js only
+   closes it on an outside click or Esc). */
+.menu {
+  position: relative;
+  display: inline-block;
+}
+.menu > summary {
+  list-style: none;
+  user-select: none;
+}
+.menu > summary::-webkit-details-marker { display: none; }
+.menu > summary::after {
+  content: "";
+  width: 0.42rem;
+  height: 0.42rem;
+  margin-left: 0.1rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+.menu[open] > summary { background: var(--surface); }
+
+.menu-items {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 15rem;
+  padding: 0.35rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+.menu-items > a,
+.menu-items > button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 2.1rem;
+  padding: 0.45rem 0.7rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+.menu-items > a:hover,
+.menu-items > button:hover:not(:disabled) {
+  background: var(--surface);
+}
+.menu-items > button:disabled:hover { background: transparent; }
+
+.menu-sep {
+  height: 1px;
+  margin: 0.3rem 0.35rem;
+  background: var(--border);
+}
+
+/* --- 7. Library cards, search results, previews --- */
+.book-card {
+  padding: 1rem 1.2rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.book-card + .book-card { margin-top: 0.75rem; }
+.book-card.needs-review { box-shadow: inset 3px 0 0 var(--warning), var(--shadow-sm); }
+
+.book-title {
+  font-size: 1rem;
+  font-weight: 650;
+  word-break: break-word;
+}
+
+.book-card .chunk-meta { margin-top: 0.3rem; }
+
+.book-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+.book-actions .push { margin-left: auto; }
+
+.book-chunks { margin-top: 0.75rem; }
+
+.chunk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.9rem;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}
+
+.doc-meta {
+  margin-left: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}
+
+.chunk-card {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.chunk-card.needs-review { box-shadow: inset 3px 0 0 var(--warning); }
+.chunk-card .markdown-preview {
+  margin-top: 0.6rem;
+  max-height: 30vh;
+}
+
+.edit-chunk-btn {
+  margin-left: auto;
+  min-height: 1.9rem;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.82rem;
+}
+
+.chunk-edit-form { margin-top: 0.6rem; }
+
+.chunk-edit-textarea {
+  width: 100%;
+  min-height: 30vh;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.chunk-edit-row {
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+#search-results {
+  display: grid;
+  gap: 0.6rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+#search-results:empty { margin: 0; }
+#search-results li {
+  padding: 0.85rem 1.1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.75rem;
+}
+.result-title { font-weight: 650; }
+.result-meta {
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+}
+.result-snippet {
+  margin-top: 0.4rem;
+  font-size: 0.92rem;
+  line-height: 1.6;
+}
+
+/* "Nothing here yet" - a quiet dashed box rather than a stray line of text. */
+.empty-state,
+#search-results li.empty-state {
+  margin: 0;
+  padding: 1.5rem 1rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
+.search-card { padding: 0.75rem; }
+.search-bar {
+  position: relative;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.search-bar input[type="text"] {
+  min-height: 2.6rem;
+  padding-left: 2.4rem;
+  font-size: 0.95rem;
+}
+.search-bar button { min-height: 2.6rem; }
+.search-icon {
+  position: absolute;
+  left: 0.8rem;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--fg-subtle);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+mark {
+  background: #fde68a;
+  color: #1b222c;
+  border-radius: 2px;
+}
+
+.markdown-preview {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font);
+  font-size: 0.92rem;
+  line-height: 1.65;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+#chat-output { margin-top: 1rem; }
+
+.embedded-page-image {
+  display: block;
+  max-width: 100%;
+  max-height: 40vh;
+  margin: 0.5rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* A job's raw log, under its card's "Details" - quiet, for when something
+   needs looking into. */
+.console {
+  margin: 0.5rem 0 0;
+  padding: 0.7rem 0.9rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel-2);
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.label-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.label-chips:empty { display: none; }
+
+.label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.12rem 0.35rem 0.12rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.8rem;
+}
+
+.label-remove-btn,
+.label-remove-btn:hover {
+  min-height: 0;
+  padding: 0 0.15rem;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+.label-remove-btn { opacity: 0.55; }
+.label-remove-btn:hover { opacity: 1; }
+
+.add-label-btn {
+  min-height: 1.75rem;
+  padding: 0.15rem 0.65rem;
+  border-style: dashed;
+  font-size: 0.8rem;
+  font-weight: 550;
+}
+
+.label-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+.label-form select,
+.label-form input[type="text"] {
+  min-height: 2rem;
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+  font-size: 0.85rem;
+}
+
+#chat-image-result img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  margin-top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+#chat-video-result video {
+  display: block;
+  max-width: 360px;
+  max-height: 70vh;
+  margin-top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.review-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.1rem;
+  margin-top: 1.25rem;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  /* A side-by-side comparison needs width more than anything, so the review
+     breaks out of the reading column the rest of the app uses and spans
+     the window (up to 1800px), centred. 50% is half the column; the min()
+     is half the panel's own width - together they centre it. */
+  width: min(calc(100vw - 2 * var(--gutter)), 1800px);
+  margin-left: calc(50% - min(calc(50vw - var(--gutter)), 900px));
+}
+
+/* The work area (scan + editor) gets most of the window: only the toolbar
+   above and the sticky action bar below need room. Scoped here, so the
+   QnA tab's own panes (same classes) keep the shared default. */
+#review-panel {
+  --review-area-height: clamp(320px, calc(100dvh - 215px), 1000px);
+}
+@media (max-width: 700px) {
+  #review-panel {
+    --review-area-height: clamp(220px, calc(100dvh - 380px), 45dvh);
+  }
+}
+
+.review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
   margin-bottom: 0.75rem;
+}
+
+.review-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .review-zoom-row {
   align-items: center;
   gap: 0.4rem;
-  margin-bottom: 0.5rem;
 }
 
-.review-zoom-row button {
-  padding: 0.15rem 0.6rem;
-  font-size: 0.9rem;
-  line-height: 1.4;
+.review-zoom-row .hint.small { margin: 0; }
+
+.review-zoom-row button,
+.review-col-header button {
+  min-height: 2rem;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.85rem;
 }
 
 #review-zoom-level {
   font-size: 0.85rem;
   min-width: 3.5ch;
   text-align: center;
-  opacity: 0.85;
+  color: var(--fg-muted);
 }
 
 .review-columns {
@@ -508,52 +1161,64 @@ mark {
 
 .review-col h3 {
   margin: 0 0 0.4rem;
-  font-size: 0.85rem;
-  opacity: 0.75;
-  font-weight: 600;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
 }
 
 .review-col-header {
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   margin: 0 0 0.4rem;
+  /* Both columns' headers are this tall whether or not they hold a button
+     (Read aloud), so the scan and the editor line up top and bottom. */
+  min-height: 2rem;
 }
+
+#review-panel .review-col-header { margin-top: 0; }
 
 .review-col-header h3 {
   margin: 0;
-}
-
-.review-col-header button {
-  padding: 0.25rem 0.6rem;
-  font-size: 0.8rem;
 }
 
 .review-image-viewport {
   height: var(--review-area-height);
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  background: rgba(128, 128, 128, 0.08);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
 }
 
 .review-image-stage {
-  /* Zoom works by growing/shrinking *this* box's own width/height
-     percentage (set inline by app.js) rather than a CSS transform - a
-     transform's post-scale bounds aren't reliably picked up by the
-     viewport's overflow:auto in every browser, while an actual layout-size
-     change always is, guaranteeing scrolling/panning works once zoomed
-     past 100%. At the default 100%/100%, this exactly fills the viewport. */
+  /* Zoom works by growing/shrinking *this* box's own width (and, in
+     whole-page mode, height) percentage, set inline by app.js, rather than
+     a CSS transform - a transform's post-scale bounds aren't reliably
+     picked up by the viewport's overflow:auto in every browser, while an
+     actual layout-size change always is, guaranteeing scrolling/panning
+     works once zoomed past 100%.
+
+     Default "fit width": the scan fills the column's width and the
+     viewport scrolls down the page - a whole page squeezed into the
+     column's height made its text too small to check against. Centred
+     when zoomed out below 100%. */
   width: 100%;
-  height: 100%;
+  margin-inline: auto;
 }
 
 #review-image {
   display: block;
   width: 100%;
+  height: auto;
+}
+
+/* "Whole page" mode (the toolbar toggle): the page fits within the
+   viewport with no scrolling at 100% zoom - whichever of width/height is
+   more constraining wins. */
+.review-image-viewport.fit-page .review-image-stage { height: 100%; }
+.review-image-viewport.fit-page #review-image {
   height: 100%;
-  /* Fits the whole page within its stage with no scrolling at 100% zoom
-     (whichever of width/height is more constraining wins, same as the
-     max-height+object-fit combination this replaced). */
   object-fit: contain;
 }
 
@@ -642,27 +1307,145 @@ mark {
   background: #d9534f;
 }
 
+/* Per-part confidence (see confidenceGroups in render.js): the background
+   tint for spans the OCR/vision engine itself scored low. Translucent so the
+   real text in the textarea shows through; the same colours mark the
+   read-only chunk previews and the legend swatches. */
+:root {
+  --confidence-unread: rgba(122, 92, 199, 0.30);
+  --confidence-low: rgba(224, 75, 75, 0.32);
+  --confidence-mid: rgba(245, 166, 35, 0.32);
+  --confidence-unread-line: #7a5cc7;
+  --confidence-low-line: #e04b4b;
+  --confidence-mid-line: #f5a623;
+  --confidence-unread-text: #4a3394;
+  --confidence-low-text: #8c1d18;
+  --confidence-mid-text: #774300;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --confidence-unread: rgba(160, 135, 230, 0.36);
+    --confidence-low: rgba(255, 110, 110, 0.38);
+    --confidence-mid: rgba(255, 190, 70, 0.38);
+    --confidence-unread-line: #a087e6;
+    --confidence-low-line: #ff7a7a;
+    --confidence-mid-line: #ffbe46;
+    --confidence-unread-text: #d2c3ff;
+    --confidence-low-text: #ffc2bb;
+    --confidence-mid-text: #ffd796;
+  }
+}
+
+.markdown-editor .confidence-layer {
+  z-index: 1;  /* under the typo/speaking overlay, over the textarea's transparent background */
+}
+
+mark.confidence-unread { background: var(--confidence-unread); }
+mark.confidence-low { background: var(--confidence-low); }
+mark.confidence-mid { background: var(--confidence-mid); }
+.markdown-preview mark.confidence-unread,
+.markdown-preview mark.confidence-low,
+.markdown-preview mark.confidence-mid { color: inherit; }
+
+/* One line under both columns (wraps between items, never inside one). */
+.confidence-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  margin: 0.6rem 0 0;
+}
+.legend-item { white-space: nowrap; }
+.legend-item:first-child { white-space: normal; }  /* the long one may wrap */
+.legend-typo {
+  text-decoration: underline wavy #e04b4b;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+.confidence-swatch {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin: 0 0.35em 0 0;
+  border-radius: 2px;
+  vertical-align: -0.15em;
+  border: 2px solid;
+}
+.confidence-swatch.confidence-unread { background: var(--confidence-unread); border-color: var(--confidence-unread-line); }
+.confidence-swatch.confidence-low { background: var(--confidence-low); border-color: var(--confidence-low-line); }
+.confidence-swatch.confidence-mid { background: var(--confidence-mid); border-color: var(--confidence-mid-line); }
+
+/* Same colours as the tints and outlines, as soft badges with readable text. */
+.badge-confidence-unread {
+  background: var(--confidence-unread);
+  border-color: var(--confidence-unread-line);
+  color: var(--confidence-unread-text);
+}
+.badge-confidence-low {
+  background: var(--confidence-low);
+  border-color: var(--confidence-low-line);
+  color: var(--confidence-low-text);
+}
+.badge-confidence-mid {
+  background: var(--confidence-mid);
+  border-color: var(--confidence-mid-line);
+  color: var(--confidence-mid-text);
+}
+
+/* The same weak parts outlined on the scan. The overlay is sized by
+   layoutScanBoxes (app.js) to the part of the stage the image really
+   occupies (object-fit: contain letterboxes it), and each box is placed
+   inside it by page-fraction percentages, so zooming just works. */
+.review-image-stage { position: relative; }
+
+.review-scan-boxes {
+  position: absolute;
+  pointer-events: none;
+}
+
+.scan-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid;
+  border-radius: 3px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.scan-box-unread { border-color: var(--confidence-unread-line); background: var(--confidence-unread); }
+.scan-box-low { border-color: var(--confidence-low-line); background: var(--confidence-low); }
+.scan-box-mid { border-color: var(--confidence-mid-line); background: var(--confidence-mid); }
+.scan-box:hover { filter: brightness(0.85); }
+
+.scan-box.pulse { animation: scan-box-pulse 0.9s ease-out 2; }
+@keyframes scan-box-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.55); }
+  100% { box-shadow: 0 0 0 12px rgba(0, 0, 0, 0); }
+}
+
 .spellcheck-menu {
   position: fixed;
   z-index: 100;
   min-width: 140px;
   max-width: 260px;
-  background: var(--bg);
+  padding: 0.3rem;
+  background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
 
 .spellcheck-menu button {
   display: block;
   width: 100%;
-  padding: 0.5rem 0.75rem;
+  min-height: 0;
+  padding: 0.45rem 0.7rem;
   border: none;
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--fg);
   font-size: 0.9rem;
+  font-weight: 450;
   text-align: left;
   cursor: pointer;
 }
@@ -670,13 +1453,13 @@ mark {
 .spellcheck-menu button:hover,
 .spellcheck-menu button:focus {
   background: var(--surface);
-  opacity: 1;
+  border-color: transparent;
 }
 
 .spellcheck-menu .spellcheck-menu-empty {
-  padding: 0.5rem 0.75rem;
+  padding: 0.45rem 0.7rem;
   font-size: 0.85rem;
-  opacity: 0.7;
+  color: var(--fg-muted);
 }
 
 #review-markdown {
@@ -690,10 +1473,7 @@ mark {
   margin-top: 0.75rem;
 }
 
-.verify-row select {
-  padding: 0.4rem;
-  font-size: 0.85rem;
-}
+.verify-row select { font-size: 0.85rem; }
 
 .verify-panel {
   border: 1px solid var(--border);
@@ -821,6 +1601,9 @@ mark.qna-unsure {
   border-radius: 3px;
   padding: 0 2px;
 }
+/* ...but no padding inside the editor's overlay: it would push the text
+   after a mark sideways, out of line with the real text underneath. */
+.markdown-highlight mark.qna-unsure { padding: 0; }
 
 .qna-fields > textarea {
   font-size: 1rem;
@@ -874,9 +1657,1035 @@ mark.qna-unsure {
   pointer-events: none;
 }
 
-/* Long option labels made this wider than a phone screen (the whole page
-   scrolled sideways) - same fix as #qna-page-select. */
-#engine-select {
+/* --- Data Store form: a label and its control stay together, so a row can
+   wrap between fields but never between "Model" and its dropdown. --- */
+.field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
   max-width: 100%;
   min-width: 0;
+}
+.field select { max-width: 100%; min-width: 0; }
+.field input[type="text"] { min-width: 12rem; }
+
+.vision-settings { gap: 0.5rem 1.25rem; }
+.vision-settings.is-off label { opacity: 0.45; }
+
+.model-hint { margin: 0.4rem 0 0; }
+.model-hint:empty { display: none; }
+
+input[type="number"] { width: 5.5rem; }
+
+/* Keyboard shortcut hint inside a button. */
+kbd {
+  margin-left: 0.45em;
+  padding: 0 0.35em;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  font: 0.7rem var(--mono);
+  opacity: 0.75;
+}
+
+/* --- Review: the action bar sticks to the bottom of the window for as long
+   as the review panel is on screen, so stepping through doubtful parts and
+   approving never needs a scroll past the verify tools. The negative
+   margins stretch it to the panel's edges. --- */
+#review-panel .review-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin: 1rem -1.1rem -1rem;
+  padding: 0.65rem 1.1rem;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: 0 -10px 18px -14px rgba(16, 24, 40, 0.35);
+}
+.review-actions .status {
+  flex: 1 1 14rem;
+  margin: 0;
+  min-height: 0;
+}
+.review-actions .checkbox-label { white-space: nowrap; }
+#review-approve-btn { font-weight: 600; }
+
+#review-badges .badge { white-space: nowrap; }  /* wrap between badges, never inside one */
+
+/* Phones: the two panes are stacked, so a pinned multi-row action bar would
+   cover a quarter of the screen - it goes back to sitting under the review,
+   and the keyboard hints go (no Ctrl/Alt on a touch keyboard). */
+@media (max-width: 700px) {
+  #review-panel .review-actions {
+    position: static;
+    box-shadow: none;
+  }
+  #review-panel kbd { display: none; }
+}
+
+/* ===================================================================
+   Review editor: easy to read, easy to operate
+   =================================================================== */
+
+/* Reading-friendly text: the UI font (renders Thai cleanly, where a
+   monospace font falls back to mismatched glyphs), a larger size (set by
+   REVIEW_BASE_FONT_REM in app.js) and airy lines. Applied to the textarea
+   AND both overlays AND the hidden line-measure copy in one rule - their
+   metrics must stay identical (see the overlay-trick comment above). Scoped
+   to the review panel: QnA's editors share .markdown-editor. */
+#review-panel .markdown-editor .markdown-highlight,
+#review-panel .markdown-editor textarea,
+#review-panel .markdown-editor .markdown-line-measure {
+  padding: 0.8rem 1rem;
+  font-family: var(--font);
+  line-height: 1.75;
+}
+#review-panel .markdown-editor {
+  --zoom-font-size: 1.05rem;
+  background: var(--panel);
+  border-radius: 6px;
+}
+#review-markdown { caret-color: var(--accent); }
+#review-markdown::selection { background: rgba(47, 93, 80, 0.28); }
+
+/* The doubtful part the cursor is in - what "Looks right" / "Type it in…"
+   act on - ringed in its own colour, like its outline on the scan. A shadow,
+   not a border: it mustn't move the text. Cloned onto each line it wraps to. */
+.confidence-layer mark.is-current {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.confidence-layer mark.confidence-unread.is-current { box-shadow: 0 0 0 2px var(--confidence-unread-line); }
+.confidence-layer mark.confidence-low.is-current { box-shadow: 0 0 0 2px var(--confidence-low-line); }
+.confidence-layer mark.confidence-mid.is-current { box-shadow: 0 0 0 2px var(--confidence-mid-line); }
+
+#review-panel .review-line-numbers {
+  min-width: 2.4em;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.75;
+  color: var(--fg-subtle);
+  opacity: 1;
+}
+
+/* Icons in buttons: stroke drawings that take the button's text colour. */
+#review-panel button svg,
+#review-panel summary svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* --- The toolbar over the text: undo/redo, find, shortcuts, read aloud --- */
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.3rem;
+}
+.editor-toolbar > button,
+.editor-toolbar .menu > summary {
+  min-height: 2rem;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.editor-toolbar .icon-btn,
+.part-nav .icon-btn,
+.find-bar .icon-btn {
+  min-width: 2rem;
+  padding: 0.3rem 0.4rem;
+}
+.shortcuts-menu > summary::after { display: none; }  /* an icon button, no chevron */
+
+.menu-items.menu-right {
+  left: auto;
+  right: 0;
+}
+.shortcut-list {
+  min-width: 19rem;
+  padding: 0.5rem;
+  gap: 0.1rem;
+}
+.shortcut-title {
+  margin: 0.15rem 0.5rem 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+.shortcut-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.86rem;
+}
+.shortcut-list > div > span:last-child { white-space: nowrap; }
+.shortcut-list kbd {
+  margin-left: 0.2em;
+  padding: 0.05em 0.4em;
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
+/* --- Find & replace: floats over the top right of the text, like a code
+   editor's, so opening it never pushes the text out of line with the scan. --- */
+.review-text-wrap { position: relative; }
+.find-bar {
+  position: absolute;
+  top: 0.5rem;
+  right: 1.4rem;  /* clear of the editor's scrollbar */
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  width: min(36rem, calc(100% - 3.5rem));
+  padding: 0.5rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+}
+.find-bar input[type="text"] {
+  flex: 1 1 8rem;
+  min-width: 7rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.88rem;
+}
+.find-bar button {
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.85rem;
+}
+.find-count {
+  min-width: 4.5rem;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.markdown-highlight mark.find-match {
+  background: rgba(66, 133, 244, 0.22);
+  box-shadow: inset 0 -2px 0 rgba(66, 133, 244, 0.85);
+}
+
+/* --- The doubtful-part navigator, first in the sticky action bar --- */
+.part-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding-right: 0.75rem;
+  border-right: 1px solid var(--border);
+}
+.part-label {
+  min-width: 12rem;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+.part-label.is-done {
+  color: var(--success);
+  font-weight: 600;
+}
+#review-looks-right-btn:not(:disabled) {
+  color: var(--success);
+  border-color: rgba(28, 122, 75, 0.45);
+}
+#review-looks-right-btn:not(:disabled):hover { background: var(--success-bg); }
+#review-panel .review-actions .status {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* --- "Type it in…": the unreadable region, and a box to type it --- */
+.type-dialog {
+  width: min(560px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow-lg);
+}
+.type-dialog::backdrop { background: rgba(16, 24, 40, 0.35); }
+.type-dialog-body {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.1rem 1.2rem 1rem;
+}
+.type-dialog-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+#review-type-image {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  margin: 0 auto;
+  object-fit: contain;
+  background: #fff;  /* a scan crop, so always on paper white */
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+#review-type-input {
+  min-height: 5.5rem;
+  resize: vertical;
+  font-family: var(--font);
+  font-size: 1.05rem;
+  line-height: 1.7;
+}
+.type-dialog .hint.small { margin: 0; }
+.type-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.type-dialog-actions .spacer { margin-right: auto; }
+
+/* Editing a saved chunk in the library: the same readable text. */
+.chunk-edit-textarea {
+  font-family: var(--font);
+  font-size: 1rem;
+  line-height: 1.75;
+}
+
+/* Phones: no physical keyboard, so no shortcut list; the navigator gets a
+   row of its own and the find bar spans the editor. */
+@media (max-width: 700px) {
+  #review-panel .shortcuts-menu { display: none; }
+  .part-nav {
+    flex: 1 1 100%;
+    padding-right: 0;
+    border-right: 0;
+  }
+  .part-label {
+    flex: 1 1 100%;
+    min-width: 0;
+    order: 5;
+  }
+  .find-bar {
+    right: 0.5rem;
+    width: calc(100% - 1rem);
+  }
+}
+
+/* "Verify with second model": provider + model, like the Data Store form. */
+#verify-model-custom {
+  flex: 0 1 16rem;
+  min-width: 10rem;
+  min-height: 2.25rem;
+  font-size: 0.85rem;
+}
+.verify-model-hint { margin: 0.35rem 0 0; }
+.verify-model-hint:empty { display: none; }
+
+/* ===================================================================
+   Friendlier flows: choosing a file, choosing how it's read, following a
+   job, finding a book, reading a result
+   =================================================================== */
+
+/* --- Small buttons and text buttons --- */
+.btn-sm,
+button.btn-sm,
+.btn.btn-sm {
+  min-height: 2rem;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.85rem;
+}
+.btn.btn-sm.icon-btn,
+button.btn-sm.icon-btn {
+  min-width: 2rem;
+  padding: 0.3rem 0.45rem;
+}
+.link-btn,
+.link-btn:hover {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Icons in buttons and summaries outside the review panel (it has its own rule). */
+.tab-icon,
+.book-actions svg,
+.dropzone svg,
+.job-actions svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tab-icon { width: 17px; height: 17px; }
+.tab-btn { display: inline-flex; align-items: center; gap: 0.45rem; }
+.more-menu svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.more-menu > summary::after { display: none; }  /* an icon button, no chevron */
+
+/* --- Choosing a file: the whole box is the input's label --- */
+.dropzone {
+  position: relative;
+  display: block;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+.dropzone:hover,
+.dropzone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.dropzone.is-dragover { border-style: solid; box-shadow: 0 0 0 4px var(--accent-ring); }
+.dropzone:has(.dropzone-input:focus-visible) { box-shadow: 0 0 0 3px var(--accent-ring); }
+.dropzone.is-error { border-color: var(--danger); }
+.dropzone:has(.dropzone-input:disabled) { cursor: not-allowed; opacity: 0.6; }
+
+/* Visually hidden, still focusable and announced. */
+.dropzone-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dropzone-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 1.6rem 1rem 1.5rem;
+  text-align: center;
+}
+.dropzone-icon {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 0.2rem;
+  color: var(--accent);
+}
+.dropzone-title { font-size: 0.95rem; color: var(--fg); }
+.dropzone-link { color: var(--accent); font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+.dropzone-hint { font-size: 0.82rem; color: var(--fg-muted); }
+
+.dropzone-file {
+  display: none;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.8rem 0.9rem;
+}
+.dropzone.has-file { border-style: solid; background: var(--panel); }
+.dropzone.has-file:hover { background: var(--panel-2); }
+.dropzone.has-file .dropzone-empty { display: none; }
+.dropzone.has-file .dropzone-file { display: flex; }
+
+.file-chosen-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.file-chosen-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chosen-meta { font-size: 0.82rem; color: var(--fg-muted); }
+.dropzone-change {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.dropzone-file .icon-btn {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0.3rem;
+}
+.dropzone-file .icon-btn svg { width: 16px; height: 16px; }
+
+/* A file's type at a glance - also on every library card. */
+.file-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.1rem;
+  height: 2.4rem;
+  padding: 0 0.4rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.file-badge-pdf { background: #fbe4e1; color: #a1261b; }
+.file-badge-docx { background: #e1ebfb; color: #24569e; }
+.file-badge-md { background: #e8e5f7; color: #4a3d8f; }
+.file-badge-txt { background: var(--surface); color: var(--fg-muted); }
+@media (prefers-color-scheme: dark) {
+  .file-badge-pdf { background: #3b2220; color: #f2a59c; }
+  .file-badge-docx { background: #1c2b44; color: #9cc0f5; }
+  .file-badge-md { background: #2a2643; color: #c3b8f5; }
+}
+
+.field-error {
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+  font-weight: 550;
+  color: var(--danger);
+}
+
+.category-row { margin-top: 1rem; }
+
+/* --- How to read scanned pages: two choice cards --- */
+.choice-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem;
+}
+.choice-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  gap: 0.25rem 0.65rem;
+  padding: 0.85rem 1rem;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s, box-shadow 0.12s;
+}
+.choice-card:hover { border-color: var(--border-strong); background: var(--panel-2); }
+.choice-card:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.choice-card:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--accent-ring); }
+.choice-card input[type="radio"] {
+  grid-row: 1 / span 2;
+  margin: 0.2rem 0 0;
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.choice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.choice-title { font-weight: 650; }
+.choice-desc { font-size: 0.85rem; color: var(--fg-muted); line-height: 1.45; }
+
+/* The vision model's own settings, shown under the cards only when it's
+   picked - in an inset that reads as belonging to that choice. */
+.vision-panel {
+  margin-top: 0.75rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.vision-panel.is-off { display: none; }
+.vision-panel .engine-row { margin-top: 0; }
+.vision-panel .hint.small { margin-top: 0.45rem; }
+
+.scan-note {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 0.88rem;
+}
+
+/* The review options that only matter once review is on, tucked under it. */
+.suboptions {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.1rem 0 0 0.5rem;
+  padding: 0.2rem 0 0.2rem 1.15rem;
+  border-left: 2px solid var(--border);
+}
+
+/* --- Job cards: what a background job is doing, then how it ended --- */
+.job-card {
+  margin-top: 1rem;
+  padding: 0.9rem 1.1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.job-card.is-done { border-color: rgba(28, 122, 75, 0.35); }
+.job-card.is-error { border-color: rgba(179, 38, 30, 0.4); background: var(--danger-bg); }
+
+.job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.85rem;
+}
+.job-text {
+  display: flex;
+  flex: 1 1 16rem;
+  flex-direction: column;
+  min-width: 0;
+}
+.job-title { word-break: break-word; }
+.job-meta { font-size: 0.85rem; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.job-card.is-error .job-meta { color: var(--danger); }
+.job-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.job-actions:empty { display: none; }
+
+/* A spinner while running; a tick, a "!" or an "i" once it is over. */
+.job-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.job-card.is-running .job-icon {
+  border: 2.5px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+.job-card.is-done .job-icon { background: var(--success-bg); color: var(--success); }
+.job-card.is-done .job-icon::before { content: "✓"; }
+.job-card.is-error .job-icon { background: var(--panel); color: var(--danger); }
+.job-card.is-error .job-icon::before { content: "!"; }
+.job-card.is-info .job-icon { background: var(--info-bg); color: var(--info); }
+.job-card.is-info .job-icon::before { content: "i"; font-family: Georgia, serif; font-style: italic; }
+
+.job-card .progress { margin-top: 0.75rem; }
+
+.job-log { margin-top: 0.6rem; }
+.job-log > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 550;
+  color: var(--fg-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.job-log > summary:hover { color: var(--fg); }
+.job-log > summary::-webkit-details-marker { display: none; }
+.job-log > summary::before {
+  content: "";
+  width: 0.38rem;
+  height: 0.38rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.12s;
+}
+.job-log[open] > summary::before { transform: rotate(45deg); }
+
+/* --- Progress bars --- */
+.progress {
+  position: relative;
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.progress-sm { height: 4px; }
+.progress-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+/* Before the first "page N of M": a band sliding along. */
+.progress.is-indeterminate .progress-bar {
+  position: absolute;
+  width: 35% !important;
+  animation: progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes progress-slide {
+  0% { left: -35%; }
+  100% { left: 100%; }
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 2.5px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .job-card.is-running .job-icon { animation-duration: 2.4s; }
+  .progress.is-indeterminate .progress-bar { animation: none; left: 0; width: 100% !important; opacity: 0.45; }
+}
+
+/* --- Review: which file, read how, how far through --- */
+.review-session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.25rem;
+  margin: -0.15rem 0 0.85rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.review-session-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  min-width: 0;
+}
+.review-session-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+.review-file-name { font-size: 1rem; word-break: break-word; }
+.review-session-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.review-session-progress .progress { width: 9rem; }
+.review-session-progress .hint.small { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* While the next page converts: both panes covered, the old page out of reach. */
+.review-columns { position: relative; }
+.review-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 4;  /* over the editor's layers (1-2), under the sticky action bar (5): Cancel stays in reach */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  align-content: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  backdrop-filter: blur(2px);
+  font-weight: 600;
+  text-align: center;
+}
+.review-loading.is-error { color: var(--danger); }
+.review-loading.is-error .spinner { display: none; }
+.review-loading.is-error #review-loading-text { flex-basis: 100%; }
+
+/* --- Search: how many matched, and each result opens its page --- */
+.search-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0 0;
+  font-size: 0.9rem;
+  color: var(--fg-muted);
+}
+.result-open-btn { margin-left: auto; }
+.result-page .chunk-card { margin-top: 0.75rem; }
+
+/* --- The library toolbar: filter, status, order --- */
+.library-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 0.9rem;
+  margin: 0 0 0.9rem;
+}
+.filter-input {
+  position: relative;
+  display: flex;
+  flex: 1 1 15rem;
+  align-items: center;
+  min-width: 0;
+}
+.filter-input input[type="text"] { min-width: 0; padding-left: 2.2rem; }
+.filter-icon {
+  position: absolute;
+  left: 0.75rem;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--fg-subtle);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.chips.chips-sm { margin-top: 0; gap: 0.35rem; }
+.chips-sm .radio-label {
+  padding: 0.3rem 0.7rem;
+  font-size: 0.84rem;
+}
+.chip-count {
+  min-width: 1.4rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.chips .radio-label:has(input:checked) .chip-count { background: var(--panel); color: var(--accent); }
+#library-sort { font-size: 0.85rem; }
+#library-empty { margin-top: 0.25rem; }
+
+/* --- Library cards: what it is on the left, what to do with it on the right --- */
+.book-card { padding: 0.9rem 1.1rem; }
+.book-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.75rem 1rem;
+}
+.book-head .file-badge { margin-top: 0.1rem; }
+.book-info {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.book-card .book-meta { margin-top: 0.2rem; gap: 0.25rem 0.8rem; }
+.book-badges { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; }
+.book-badges:empty { display: none; }
+.book-head .book-actions {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  margin-top: 0;
+  gap: 0.4rem;
+}
+.book-card .label-row { margin-top: 0.5rem; padding-left: calc(3.1rem + 1rem); }
+.book-card .label-form { padding-left: calc(3.1rem + 1rem); }
+.book-card .book-chunks { margin-top: 0.5rem; }
+
+.publish-toggle-btn.is-ready,
+.publish-toggle-btn.is-ready:hover {
+  border-color: rgba(28, 122, 75, 0.45);
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.menu-items > .menu-danger { color: var(--danger); }
+.menu-items > .menu-danger:hover:not(:disabled) { background: var(--danger-bg); }
+
+/* "Show in library": the card just added, briefly picked out. */
+.book-card.flash { animation: card-flash 1.8s ease-out; }
+@keyframes card-flash {
+  0%, 35% { box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow); border-color: var(--accent); }
+  100% { box-shadow: var(--shadow-sm); }
+}
+
+.doc-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-variant-numeric: tabular-nums;
+}
+.doc-progress .progress { width: 5rem; }
+
+.loading-line { padding: 0.75rem 0; }
+
+/* A region the engine could not read, kept as a picture: line-sized and
+   framed in the "could not be read" colour, not shown like a photo. */
+.embedded-region-image {
+  max-height: 4.5rem;
+  border: 1.5px dashed var(--confidence-unread-line);
+  background: #fff;
+}
+
+/* --- Data Generation: who writes it, and the result to read --- */
+.footer-fields {
+  display: flex;
+  flex: 1 1 22rem;
+  flex-direction: column;
+  min-width: 0;
+}
+.footer-fields .row { gap: 0.5rem; }
+/* Not the footer hint's flex-basis: in this column it would be a height. */
+.card-footer .footer-fields .model-hint { flex: none; margin: 0.4rem 0 0; }
+#chat-model-select { min-width: 0; max-width: 100%; }
+#chat-model-custom { flex: 0 1 15rem; min-width: 10rem; }
+#chat-input-hint kbd { margin-left: 0.15em; }
+
+.result-card { margin-top: 1rem; }
+.result-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin: -0.15rem 0 0.9rem;
+  padding-bottom: 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+.result-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.7rem; }
+.result-card-title .hint.small { margin: 0; }
+.result-actions { gap: 0.4rem; }
+
+/* Formatted markdown for reading. */
+.rendered-markdown {
+  max-width: 75ch;
+  font-size: 0.98rem;
+  line-height: 1.75;
+  overflow-wrap: break-word;
+}
+.rendered-markdown > :first-child { margin-top: 0; }
+.rendered-markdown > :last-child { margin-bottom: 0; }
+.rendered-markdown h2,
+.rendered-markdown h3,
+.rendered-markdown h4,
+.rendered-markdown h5,
+.rendered-markdown h6 {
+  margin: 1.5em 0 0.5em;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+.rendered-markdown h2 { font-size: 1.35rem; }
+.rendered-markdown h3 { font-size: 1.15rem; }
+.rendered-markdown h4,
+.rendered-markdown h5,
+.rendered-markdown h6 { font-size: 1rem; }
+.rendered-markdown p,
+.rendered-markdown ul,
+.rendered-markdown ol,
+.rendered-markdown blockquote { margin: 0 0 1em; }
+.rendered-markdown ul,
+.rendered-markdown ol { padding-left: 1.4rem; }
+.rendered-markdown li + li { margin-top: 0.25em; }
+.rendered-markdown blockquote {
+  padding: 0.1em 0 0.1em 1rem;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+.rendered-markdown hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--border); }
+.rendered-markdown code {
+  padding: 0.05rem 0.3rem;
+  border-radius: 4px;
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+
+.sources {
+  margin-top: 1.25rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+.sources .section-label { margin-bottom: 0.4rem; }
+.sources ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.88rem;
+  color: var(--fg-muted);
+}
+
+/* --- QnA: the same sticky action bar as the Data Store review --- */
+#qna-review-panel .review-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  justify-content: flex-end;
+  margin: 1rem -1.1rem -1rem;
+  padding: 0.65rem 1.1rem;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 var(--radius) var(--radius);
+  box-shadow: 0 -10px 18px -14px rgba(16, 24, 40, 0.35);
+}
+#qna-review-panel .review-actions .status { flex: 1 1 12rem; margin: 0; min-height: 0; }
+#qna-review-panel .qna-nav { margin-bottom: 0.25rem; }
+.qna-fields .review-col-header { min-height: 2rem; }
+.qna-text-note { margin: 0; }
+
+/* --- Toast --- */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  z-index: 200;
+  max-width: calc(100vw - 2rem);
+  padding: 0.6rem 1.1rem;
+  border-radius: 999px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 0.9rem;
+  font-weight: 550;
+  box-shadow: var(--shadow-lg);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 0.75rem);
+  transition: opacity 0.18s, transform 0.18s;
+}
+.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+.toast:empty { display: none; }
+
+/* --- Phones --- */
+@media (max-width: 700px) {
+  .choice-cards { grid-template-columns: 1fr; }
+  /* The type badge stays beside the title; the buttons get a row below. */
+  .book-info { flex: 1 1 0; }
+  .book-head .file-badge { min-width: 2.6rem; height: 2.1rem; font-size: 0.66rem; }
+  .book-head .book-actions { flex: 1 1 100%; justify-content: flex-start; }
+  .book-card .label-row,
+  .book-card .label-form { padding-left: 0; }
+  /* A card's menus open full-width under its row of buttons, so neither
+     end of the screen can cut them off. */
+  .book-actions { position: relative; }
+  .book-actions .menu { position: static; }
+  .book-actions .menu-items { left: 0; right: 0; min-width: 0; }
+  .review-session-progress { flex: 1 1 100%; }
+  .review-session-progress .progress { flex: 1; width: auto; }
+  .library-toolbar .chips { order: 3; }
+  #library-sort { flex: 1 1 auto; }
+  #qna-review-panel .review-actions { position: static; box-shadow: none; }
+  #qna-review-panel kbd { display: none; }
+  .tab-icon { display: none; }
+  /* A chosen file's whole name, over two lines if need be; the box itself
+     is the "change" button. */
+  .file-chosen-text strong { white-space: normal; overflow-wrap: anywhere; }
+  .dropzone-change { display: none; }
+  /* Category: label above the box, so its hint isn't cut off. */
+  .category-row .field { flex-direction: column; align-items: stretch; gap: 0.3rem; }
+  .category-row .field input[type="text"] { min-width: 0; }
 }

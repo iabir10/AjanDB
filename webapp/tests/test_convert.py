@@ -23,8 +23,8 @@ def test_text_to_markdown_returns_single_chunk_for_short_file(tmp_path):
     p.write_text("hello world")
     chunks = convert.text_to_markdown(str(p))
     assert len(chunks) == 1
-    assert chunks[0] == {"page_number": 1, "markdown": "hello world",
-                          "confidence": None, "needs_review": False, "flagged_snippets": []}
+    assert chunks[0] == {"page_number": 1, "markdown": "hello world", "confidence": None,
+                          "needs_review": False, "flagged_snippets": [], "confidence_spans": []}
 
 
 def test_text_to_markdown_splits_long_file_into_multiple_chunks(tmp_path):
@@ -41,8 +41,8 @@ def test_convert_to_markdown_dispatches_txt_and_md(tmp_path):
     p = tmp_path / "note.md"
     p.write_text("# Title")
     chunks = convert.convert_to_markdown(str(p), "note.md")
-    assert chunks == [{"page_number": 1, "markdown": "# Title",
-                        "confidence": None, "needs_review": False, "flagged_snippets": []}]
+    assert chunks == [{"page_number": 1, "markdown": "# Title", "confidence": None,
+                        "needs_review": False, "flagged_snippets": [], "confidence_spans": []}]
 
 
 def test_convert_to_markdown_raises_on_unsupported_extension(tmp_path):
@@ -216,6 +216,145 @@ def test_items_to_chunks_flags_lines_with_confidence_below_100():
     # every flagged snippet must be an exact substring of the chunk's own
     # markdown, so the frontend can find and highlight it there
     assert chunks[0]["flagged_snippets"][0] in chunks[0]["markdown"]
+
+
+def _docx_with(tmp_path, paragraphs=(), table_rows=()):
+    from docx import Document
+    doc = Document()
+    for p in paragraphs:
+        doc.add_paragraph(p)
+    if table_rows:
+        table = doc.add_table(rows=len(table_rows), cols=len(table_rows[0]))
+        for r, row in enumerate(table_rows):
+            for c, value in enumerate(row):
+                table.cell(r, c).text = value
+    path = str(tmp_path / "file.docx")
+    doc.save(path)
+    return path
+
+
+def test_docx_tables_are_imported_as_markdown_tables(tmp_path):
+    """Regression: only Document.paragraphs was read, so a Word file whose
+    content sat in a table imported as '*[Empty file]*'."""
+    path = _docx_with(tmp_path, table_rows=[["Topic", "Page"], ["Patience", "12"], ["Pipe | char", "3"]])
+    md = convert.docx_to_markdown(path)[0]["markdown"]
+    assert "*[Empty file]*" not in md
+    assert "| Topic | Page |" in md
+    assert "| --- | --- |" in md
+    assert "| Patience | 12 |" in md
+    assert "Pipe \\| char" in md
+
+
+def test_docx_paragraphs_and_tables_keep_document_order(tmp_path):
+    from docx import Document
+    doc = Document()
+    doc.add_paragraph("Before the table")
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "Inside"
+    doc.add_paragraph("After the table")
+    path = str(tmp_path / "ordered.docx")
+    doc.save(path)
+    md = convert.docx_to_markdown(path)[0]["markdown"]
+    assert md.index("Before the table") < md.index("| Inside |") < md.index("After the table")
+
+
+def test_items_to_chunks_reports_each_spans_own_confidence():
+    """The review UI colours the weak *parts* of a page from these, instead
+    of only showing one average for the whole page."""
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "en", "text": "Perfect native text", "confidence": 100.0},
+        {"kind": "text", "lang": "th", "text": "shaky ocr line", "confidence": 41.3},
+        {"kind": "text", "lang": "en", "text": "model wrote a string", "confidence": "88"},
+        {"kind": "text", "lang": "en", "text": "model answered a fraction", "confidence": 0.7},
+        {"kind": "text", "lang": "en", "text": "model answered nonsense", "confidence": "high"},
+        {"kind": "text", "lang": "en", "text": "out of range", "confidence": 140},
+    ]
+    chunk = convert.items_to_chunks(items)[0]
+    assert [(s["text"], s["confidence"], s["kind"]) for s in chunk["confidence_spans"]] == [
+        ("shaky ocr line", 41.3, "text"),
+        ("model wrote a string", 88.0, "text"),
+        ("model answered a fraction", 70.0, "text"),
+    ]
+    assert all(s["text"] in chunk["markdown"] for s in chunk["confidence_spans"])
+    assert "out of range" in chunk["markdown"] and "model answered nonsense" in chunk["markdown"]
+    assert chunk["flagged_snippets"] == [s["text"] for s in chunk["confidence_spans"]]
+
+
+def test_unreadable_regions_are_spans_too_with_their_place_on_the_page():
+    """Handwriting and sub-40% regions are kept as images for a human to
+    transcribe - the parts that most need a reviewer, so they're reported as
+    spans (score None, kind says why) with their page-fraction box, same as
+    a scored line is."""
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "en", "text": "readable", "confidence": 90.0, "box": [0.1, 0.1, 0.9, 0.15]},
+        {"kind": "handwriting", "image_bytes": _real_png_bytes((0, 0, 255)), "box": [0.1, 0.2, 0.5, 0.3]},
+        {"kind": "uncertain", "image_bytes": _real_png_bytes((0, 255, 0)), "box": [0.1, 0.4, 0.5, 0.45]},
+        {"kind": "image", "image_bytes": _real_png_bytes((255, 0, 0)), "box": [0.1, 0.5, 0.5, 0.9]},
+    ]
+    chunk = convert.items_to_chunks(items)[0]
+    spans = chunk["confidence_spans"]
+    assert [(s["kind"], s["confidence"], s["box"]) for s in spans] == [
+        ("text", 90.0, [0.1, 0.1, 0.9, 0.15]),
+        ("handwriting", None, [0.1, 0.2, 0.5, 0.3]),
+        ("uncertain", None, [0.1, 0.4, 0.5, 0.45]),
+    ]  # a plain photo isn't a review item
+    assert all(s["text"] in chunk["markdown"] for s in spans)
+    assert spans[1]["text"].startswith("![handwriting](/images/")
+    assert spans[2]["text"].startswith("![low-confidence region](/images/")
+
+
+def test_paragraph_rebuilt_from_ocr_lines_keeps_each_lines_own_score():
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "en", "text": "First line of a paragraph second line ends here.",
+         "confidence": 70.0, "box": [0.1, 0.1, 0.9, 0.2],
+         "lines": [{"text": "First line of a paragraph", "confidence": 95.0, "box": [0.1, 0.1, 0.9, 0.15]},
+                   {"text": "second line ends here.", "confidence": 45.0, "box": [0.1, 0.15, 0.5, 0.2]}]},
+    ]
+    chunk = convert.items_to_chunks(items)[0]
+    assert chunk["markdown"] == "First line of a paragraph second line ends here."  # one paragraph
+    assert [(s["text"], s["confidence"], s["box"]) for s in chunk["confidence_spans"]] == [
+        ("First line of a paragraph", 95.0, [0.1, 0.1, 0.9, 0.15]),
+        ("second line ends here.", 45.0, [0.1, 0.15, 0.5, 0.2]),
+    ]
+    assert chunk["confidence"] == 70.0  # the page average still counts every line
+
+
+def test_the_models_unsure_words_are_marked_instead_of_the_whole_paragraph():
+    """Regression (user's screenshot): a whole paragraph scored as one block
+    said nothing about *where* the misreadings were - the model now names
+    the words it isn't sure of, and only those are marked."""
+    paragraph = "“ตาชั่งชีวิต” เป็นหนึ่งในสามเรื่องของธรรมเทศนา ปีการศึกษา ๒๕๔๑"
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "th", "text": paragraph, "confidence": 80, "box": [0.1, 0.4, 0.9, 0.6],
+         "unsure": ["“ตาชั่งชีวิต”", "ศึกษา ๒๕๔๑", "not in the text", 7, "", "ศึกษา ๒๕๔๑"]},
+    ]
+    chunk = convert.items_to_chunks(items)[0]
+    assert [(s["text"], s["confidence"], s["kind"]) for s in chunk["confidence_spans"]] == [
+        ("“ตาชั่งชีวิต”", 50.0, "unsure"), ("ศึกษา ๒๕๔๑", 50.0, "unsure"),
+    ]
+    assert all(s["box"] == [0.1, 0.4, 0.9, 0.6] for s in chunk["confidence_spans"])
+    assert chunk["needs_review"] is True
+
+
+def test_unsure_words_count_even_when_the_block_claims_full_confidence():
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "th", "text": "เมตตาจัดอบรม ๒๕๔๑", "confidence": 100, "unsure": ["๒๕๔๑"]},
+        {"kind": "text", "lang": "th", "text": "no score given", "unsure": ["score"]},
+    ]
+    chunk = convert.items_to_chunks(items)[0]
+    assert [(s["text"], s["confidence"]) for s in chunk["confidence_spans"]] == [("๒๕๔๑", 50.0), ("score", 50.0)]
+    assert chunk["needs_review"] is True
+    assert "๒๕๔๑" in chunk["flagged_snippets"]
+
+
+def test_plain_text_chunks_have_no_confidence_spans(tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("nothing was guessed here", encoding="utf-8")
+    assert convert.text_to_markdown(str(path))[0]["confidence_spans"] == []
 
 
 def test_items_to_chunks_no_flagged_snippets_when_everything_is_confident():

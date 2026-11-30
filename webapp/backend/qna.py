@@ -245,8 +245,13 @@ def transcribe_document(document_id: int, api_key: str | None, log=print) -> tup
                 _image_block(image_path(document_id, page_number, "full"), FULL_PAGE_MAX_SIDE),
                 _image_block(image_path(document_id, page_number, "crop")), api_key)
             fields = to_fields(result)
-            db.save_qna_transcription(conn, document_id, page_number, ai_json=json.dumps(result, ensure_ascii=False),
-                                      **fields)
+            saved = db.save_qna_transcription(
+                conn, document_id, page_number, ai_json=json.dumps(result, ensure_ascii=False), **fields)
+            if not saved:
+                # A reviewer saved this page while the model was working on
+                # it (or the document was deleted) - their version stands.
+                log(f"Page {page_number}: result discarded - the page was reviewed or removed meanwhile")
+                return True
             log(f"Page {page_number}: {fields['confidence']} confidence, {unsure_count(fields['text'])} unsure word(s)")
             return True
         except (anthropic.APIError, RuntimeError) as e:

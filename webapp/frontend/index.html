@@ -7,157 +7,384 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>AjanDB</h1>
-  <nav>
-    <button class="tab-btn active" data-tab="upload">1. Data Store</button>
-    <button class="tab-btn" data-tab="search">2. Data Search</button>
-    <button class="tab-btn" data-tab="chat">3. Data Generation</button>
-    <button class="tab-btn" data-tab="qna">4. QnA</button>
-  </nav>
-</header>
+<header class="app-header">
+  <div class="app-header-inner">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8"/>
+        <path d="M8 10.6c2.7-1.3 5.3-1.3 8 0v11.8c-2.7-1.3-5.3-1.3-8 0zM24 10.6c-2.7-1.3-5.3-1.3-8 0v11.8c2.7-1.3 5.3-1.3 8 0z"/>
+      </svg>
+      <span class="brand-name">AjanDB</span>
+    </div>
+    <!-- The open tab is kept in the address (#store, #search, #generate, #qna)
+         and remembered, so a refresh comes back to it (see showTab in app.js). -->
+    <nav class="app-nav" aria-label="Sections">
+      <button class="tab-btn active" data-tab="upload" aria-current="page">
+        <svg class="tab-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3.5M6.5 7 10 3.5 13.5 7"/><path d="M3.5 12.5v2a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-2"/></svg>
+        Data Store
+      </button>
+      <button class="tab-btn" data-tab="search">
+        <svg class="tab-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5l4 4"/></svg>
+        Data Search
+      </button>
+      <button class="tab-btn" data-tab="chat">
+        <svg class="tab-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8l1.6 4.1 4.1 1.6-4.1 1.6L10 14.2l-1.6-4.1-4.1-1.6 4.1-1.6z"/><path d="M15.5 13.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg>
+        Data Generation
+      </button>
+      <button class="tab-btn" data-tab="qna">
+        <svg class="tab-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H4A1.5 1.5 0 0 1 2.5 13V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M8.2 8a1.8 1.8 0 1 1 2.5 1.7c-.5.2-.7.6-.7 1.1M10 12.3v.1"/></svg>
+        QnA
+      </button>
+    </nav>
 
-<details id="api-key-panel">
-  <summary>API Keys</summary>
-  <p class="hint small">
-    Stored only in <strong>this browser's</strong> local storage — never sent anywhere except
-    with your own requests to this page's backend, and never saved server-side or in the
-    database. None of these are the same as a claude.ai/ChatGPT Plus subscription or an Azure
-    account login; all are separate, billed-by-usage credentials from that provider's own
-    developer console (console.anthropic.com / platform.openai.com / Azure Portal's Speech
-    resource). Leave blank to fall back to whatever the backend's own environment has
-    configured.
-  </p>
-  <div class="row">
-    <label for="anthropic-key-input">Anthropic key</label>
-    <input type="password" id="anthropic-key-input" placeholder="sk-ant-..." autocomplete="off">
+    <!-- API keys: a menu in the header rather than a panel on every page. The
+         summary shows at a glance how many are set (see updateKeySummary). -->
+    <details id="api-key-panel" class="keys-menu">
+      <summary>
+        <span id="key-summary-dot" class="key-dot" aria-hidden="true"></span>
+        <span>API keys</span>
+        <span id="key-summary" class="key-summary"></span>
+      </summary>
+      <div class="keys-popover">
+        <p class="keys-title">API keys</p>
+        <p class="hint small">
+          Kept only in <strong>this browser</strong> and sent only with your own requests to this
+          app - never saved on the server. These are billed-by-usage developer keys
+          (console.anthropic.com, platform.openai.com, the Azure Portal's Speech resource), not a
+          claude.ai / ChatGPT subscription. Leave a field blank to use the server's own key.
+        </p>
+        <div class="row">
+          <label for="anthropic-key-input">Anthropic key</label>
+          <input type="password" id="anthropic-key-input" placeholder="sk-ant-..." autocomplete="off"
+                 aria-describedby="anthropic-key-hint">
+          <span id="anthropic-key-hint" class="key-hint" role="status"></span>
+        </div>
+        <div class="row">
+          <label for="openai-key-input">OpenAI key</label>
+          <input type="password" id="openai-key-input" placeholder="sk-..." autocomplete="off"
+                 aria-describedby="openai-key-hint">
+          <span id="openai-key-hint" class="key-hint" role="status"></span>
+        </div>
+        <div class="row">
+          <label for="azure-speech-key-input">Azure Speech key</label>
+          <input type="password" id="azure-speech-key-input" placeholder="for Read aloud and video narration" autocomplete="off"
+                 aria-describedby="azure-speech-key-hint">
+          <span id="azure-speech-key-hint" class="key-hint" role="status"></span>
+        </div>
+        <div class="row">
+          <label for="azure-speech-region-input">Azure Speech region</label>
+          <input type="text" id="azure-speech-region-input" placeholder="e.g. eastus" autocomplete="off"
+                 aria-describedby="azure-speech-region-hint">
+          <span id="azure-speech-region-hint" class="key-hint" role="status"></span>
+        </div>
+        <div class="row keys-actions">
+          <button id="clear-keys-btn" type="button" class="ghost">Clear stored keys</button>
+          <span id="key-status" class="status"></span>
+        </div>
+      </div>
+    </details>
   </div>
-  <div class="row">
-    <label for="openai-key-input">OpenAI key</label>
-    <input type="password" id="openai-key-input" placeholder="sk-..." autocomplete="off">
-  </div>
-  <div class="row">
-    <label for="azure-speech-key-input">Azure Speech key</label>
-    <input type="password" id="azure-speech-key-input" placeholder="for Read aloud / video narration" autocomplete="off">
-  </div>
-  <div class="row">
-    <label for="azure-speech-region-input">Azure Speech region</label>
-    <input type="text" id="azure-speech-region-input" placeholder="e.g. eastus" autocomplete="off">
-  </div>
-  <div class="row">
-    <button id="clear-keys-btn" type="button" class="ghost">Clear stored keys</button>
-    <span id="key-status" class="status"></span>
-  </div>
-</details>
+</header>
 
 <main>
   <section id="upload" class="tab active">
-    <h2>Data Store</h2>
-    <p class="hint">Accepts .pdf, .docx, .txt, .md. PDFs are digitised (text extraction + OCR/vision + handwriting detection) and stored as markdown.</p>
-    <div class="row">
-      <input type="file" id="file-input" accept=".pdf,.docx,.txt,.md">
-      <button id="upload-btn">Upload &amp; convert</button>
+    <div class="page-head">
+      <div>
+        <h2>Data Store</h2>
+        <p>Add books and documents to the library. Scanned PDFs are read page by page (text, OCR or a
+          vision model, and handwriting detection) and stored as searchable text.</p>
+      </div>
     </div>
-    <div class="row engine-row">
-      <label for="engine-select">PDF engine</label>
-      <select id="engine-select">
-        <option value="classical">Classical OCR (free, local Tesseract)</option>
-        <option value="vision">Vision-LLM (needs an API key, better on messy/non-Latin scans)</option>
-      </select>
-      <label for="upload-provider-select">Model</label>
-      <select id="upload-provider-select" disabled>
-        <option value="anthropic">Claude</option>
-        <option value="openai">GPT (OpenAI)</option>
-      </select>
-      <label for="upload-dpi-input">Image DPI</label>
-      <input type="number" id="upload-dpi-input" value="200" min="100" max="600" step="50" disabled>
+
+    <!-- Folded away while a page-by-page review is on screen (focus mode -
+         see setReviewFocus in app.js); it all comes back when the review ends. -->
+    <div id="upload-form-card" class="card">
+      <div class="card-section">
+        <p class="section-label">File</p>
+        <!-- The whole box is the file input's label: click it, or drop a file on
+             it (app.js handles the drop). Empty, it invites a file; with one, it
+             shows which - click again to change it, × to remove it. -->
+        <label id="file-dropzone" class="dropzone" for="file-input">
+          <input type="file" id="file-input" class="dropzone-input" accept=".pdf,.docx,.txt,.md" aria-describedby="file-input-hint">
+          <span class="dropzone-empty">
+            <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5V4.5M7.5 9 12 4.5 16.5 9"/><path d="M4.5 14.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>
+            <span class="dropzone-title"><span class="dropzone-link">Choose a file</span> or drag it here</span>
+            <span id="file-input-hint" class="dropzone-hint">PDF (scanned or not), Word (.docx), plain text or Markdown</span>
+          </span>
+          <span class="dropzone-file">
+            <span id="file-chosen-badge" class="file-badge">PDF</span>
+            <span class="file-chosen-text">
+              <strong id="file-chosen-name"></strong>
+              <span id="file-chosen-meta" class="file-chosen-meta"></span>
+            </span>
+            <span class="dropzone-change">Change</span>
+            <button id="file-clear-btn" class="ghost icon-btn" type="button" aria-label="Remove the chosen file" title="Remove">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+            </button>
+          </span>
+        </label>
+        <p id="file-error" class="field-error hidden" role="alert"></p>
+        <div class="row engine-row category-row">
+          <span class="field field-grow">
+            <label for="category-input">Category</label>
+            <!-- Suggests the categories already in the library, so the same one
+                 isn't typed three different ways. -->
+            <input type="text" id="category-input" list="category-options" autocomplete="off"
+                   placeholder="Optional - blank to have one suggested"
+                   title="Pick one already in the library, type a new one, or leave it blank to have one suggested">
+            <datalist id="category-options"></datalist>
+          </span>
+        </div>
+      </div>
+
+      <div id="scan-section" class="card-section">
+        <p class="section-label">How to read scanned pages</p>
+        <div id="engine-choices" class="choice-cards" role="radiogroup" aria-label="How to read scanned pages">
+          <label id="engine-classical-card" class="choice-card">
+            <input type="radio" name="engine" id="engine-classical" value="classical" checked>
+            <span class="choice-head">
+              <span class="choice-title">Classical OCR</span>
+              <span class="badge badge-success">Free</span>
+            </span>
+            <span class="choice-desc">Tesseract, on this computer. Good for clean, printed pages.</span>
+          </label>
+          <label id="engine-vision-card" class="choice-card">
+            <input type="radio" name="engine" id="engine-vision" value="vision">
+            <span class="choice-head">
+              <span class="choice-title">Vision model</span>
+              <span class="badge badge-info">Most accurate</span>
+            </span>
+            <span class="choice-desc">Claude or GPT reads each page image - best for faded, handwritten or Thai pages.
+              Uses an API key; billed per page.</span>
+          </label>
+        </div>
+        <!-- Only shown for the vision model. Each label is kept together with its
+             control (.field), so the row can wrap without orphaning a label. -->
+        <div id="vision-settings" class="vision-panel is-off">
+          <div class="row engine-row vision-settings">
+            <span class="field">
+              <label for="upload-provider-select">Provider</label>
+              <select id="upload-provider-select" disabled>
+                <option value="anthropic">Claude</option>
+                <option value="openai">GPT (OpenAI)</option>
+              </select>
+            </span>
+            <span class="field">
+              <label for="upload-model-select">Model</label>
+              <select id="upload-model-select" disabled aria-describedby="upload-model-hint"></select>
+              <input type="text" id="upload-model-custom" class="hidden" placeholder="model id, e.g. claude-opus-5-5"
+                     autocomplete="off" spellcheck="false" aria-label="Custom model id">
+            </span>
+            <span class="field">
+              <label for="upload-dpi-input">Image DPI</label>
+              <input type="number" id="upload-dpi-input" value="200" min="100" max="600" step="50" disabled
+                     aria-describedby="upload-dpi-hint">
+            </span>
+          </div>
+          <p id="upload-model-hint" class="hint small model-hint"></p>
+          <p id="upload-dpi-hint" class="hint small">Raise the DPI (to 300 or more) for small or handwritten text -
+            a sharper image per page, but slower and more tokens.</p>
+        </div>
+        <p id="scan-section-note" class="hint scan-note hidden"></p>
+      </div>
+
+      <div id="review-section" class="card-section">
+        <p class="section-label">Review</p>
+        <div class="option-list">
+          <label class="checkbox-label">
+            <input type="checkbox" id="review-mode-checkbox">
+            <span><strong>Review each page before saving</strong>
+              <span id="review-mode-help" class="option-help">See each scanned page beside its text, correct it, then approve it.</span></span>
+          </label>
+          <!-- Only meaningful during a review, so only shown once it's ticked. -->
+          <div id="review-suboptions" class="suboptions hidden">
+            <label class="checkbox-label">
+              <input type="checkbox" id="auto-validate-checkbox" disabled>
+              <span>Second-model validation
+                <span class="option-help">Cross-checks flagged pages with another model - extra API calls.</span></span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="ensemble-verify-checkbox" disabled>
+              <span>Verify with a model ensemble
+                <span class="option-help">Two models read every scanned page and their disagreements are marked - about twice the cost and time.</span></span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="enable-read-aloud-checkbox" checked disabled>
+              <span>Read aloud
+                <span class="option-help">Listen to the text while checking it - needs an Azure Speech key.</span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-footer">
+        <!-- Says what the button will do with the file and settings chosen
+             (see syncUploadForm in app.js). -->
+        <p id="upload-footer-hint" class="hint small">Choose a file to begin.</p>
+        <button id="upload-btn">Upload &amp; convert</button>
+      </div>
     </div>
-    <p class="hint small">Higher DPI sends a sharper page image to the model - worth raising for small or handwritten
-      text, at the cost of a larger image per page (slower, more tokens).</p>
-    <div class="row engine-row">
-      <label for="category-input">Category</label>
-      <input type="text" id="category-input" placeholder="Leave blank to auto-suggest (needs an API key)">
+
+    <!-- One card per job: what it's doing, how far it's got, then how it ended,
+         with the raw log under "Details" (see makeJobView in app.js). -->
+    <div id="upload-job" class="job-card hidden" aria-live="polite">
+      <div class="job-head">
+        <span class="job-icon" aria-hidden="true"></span>
+        <div class="job-text">
+          <strong id="upload-job-title" class="job-title"></strong>
+          <span id="upload-job-meta" class="job-meta"></span>
+        </div>
+        <div id="upload-job-actions" class="job-actions"></div>
+      </div>
+      <div id="upload-job-progress" class="progress"><div id="upload-job-bar" class="progress-bar"></div></div>
+      <details class="job-log hidden">
+        <summary>Details</summary>
+        <pre id="upload-console" class="console"></pre>
+      </details>
     </div>
-    <div class="row engine-row">
-      <label class="checkbox-label">
-        <input type="checkbox" id="review-mode-checkbox">
-        Review each page before saving (PDF only)
-      </label>
-    </div>
-    <div class="row engine-row">
-      <label class="checkbox-label">
-        <input type="checkbox" id="auto-validate-checkbox" disabled>
-        Second-model validation — auto cross-check flagged pages (costs extra API calls)
-      </label>
-    </div>
-    <div class="row engine-row">
-      <label class="checkbox-label">
-        <input type="checkbox" id="ensemble-verify-checkbox" disabled>
-        Verify with model ensemble (2x cost/latency per scanned page)
-      </label>
-    </div>
-    <div class="row engine-row">
-      <label class="checkbox-label">
-        <input type="checkbox" id="enable-read-aloud-checkbox" checked disabled>
-        Enable Read aloud (needs an Azure Speech key)
-      </label>
-    </div>
-    <p class="hint small">The vision engine and category auto-suggestion need an API key — set one in the <strong>API Keys</strong> panel above, or leave it to the backend's own environment.</p>
     <p id="upload-status" class="status"></p>
-    <pre id="upload-console" class="console hidden"></pre>
     <div id="upload-chunks"></div>
 
     <div id="review-panel" class="review-panel hidden">
-      <div class="row review-header">
-        <strong id="review-progress"></strong>
-        <span id="review-badges"></span>
+      <!-- One toolbar row: where you are and how sure the engine was (left),
+           how the two sides are shown (right). -->
+      <div class="review-session">
+        <div class="review-session-text">
+          <span class="review-session-label">Reviewing</span>
+          <strong id="review-file-name" class="review-file-name"></strong>
+          <span id="review-engine-tag" class="badge"></span>
+        </div>
+        <div class="review-session-progress" title="Pages dealt with so far">
+          <div class="progress progress-sm"><div id="review-pages-bar" class="progress-bar"></div></div>
+          <span id="review-pages-text" class="hint small"></span>
+        </div>
       </div>
-      <div class="row review-zoom-row">
-        <span class="hint small">Zoom (scanned page + editable text):</span>
-        <button id="review-zoom-out-btn" class="ghost" type="button" aria-label="Zoom out">&minus;</button>
-        <span id="review-zoom-level">100%</span>
-        <button id="review-zoom-in-btn" class="ghost" type="button" aria-label="Zoom in">+</button>
-        <button id="review-zoom-reset-btn" class="ghost" type="button">Reset</button>
+      <div class="review-toolbar">
+        <div class="review-toolbar-group review-header">
+          <strong id="review-progress"></strong>
+          <span id="review-badges"></span>
+        </div>
+        <div class="review-toolbar-group review-zoom-row" title="Zooms the scanned page and the editable text together">
+          <span class="hint small">Zoom</span>
+          <button id="review-zoom-out-btn" class="ghost" type="button" aria-label="Zoom out">&minus;</button>
+          <span id="review-zoom-level">100%</span>
+          <button id="review-zoom-in-btn" class="ghost" type="button" aria-label="Zoom in">+</button>
+          <button id="review-zoom-reset-btn" class="ghost" type="button">Reset</button>
+          <button id="review-fit-btn" class="ghost" type="button"
+                  title="Switch between the scan filling the column's width (easy to read) and the whole page at once">Whole page</button>
+        </div>
       </div>
       <div class="review-columns">
+        <!-- Covers both panes while the next page is being converted, so the
+             page that was just approved can't be edited by mistake. -->
+        <div id="review-loading" class="review-loading hidden" role="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="review-loading-text">Reading the next page…</span>
+          <button id="review-loading-retry-btn" class="hidden" type="button">Try again</button>
+        </div>
         <div class="review-col">
-          <h3>Scanned page</h3>
+          <!-- Same header structure as the text column's, so both panes start
+               (and end) at the same height. -->
+          <div class="row review-col-header">
+            <h3>Scanned page</h3>
+          </div>
           <div id="review-image-viewport" class="review-image-viewport">
             <div id="review-image-stage" class="review-image-stage">
               <img id="review-image" alt="Scanned page preview">
+              <!-- One outline per weak part, placed over the scan in the same
+                   colours as the editor's tints (see layoutScanBoxes in app.js). -->
+              <div id="review-scan-boxes" class="review-scan-boxes" aria-hidden="true"></div>
             </div>
           </div>
         </div>
         <div class="review-col">
           <div class="row review-col-header">
-            <h3>Converted text (editable)</h3>
-            <button id="review-read-aloud-btn" class="ghost" type="button">🔊 Read aloud</button>
+            <h3>Text (editable)</h3>
+            <div class="editor-toolbar" role="toolbar" aria-label="Editing tools">
+              <button id="review-undo-btn" class="ghost icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5 4 8.5 7.5 12"/><path d="M4.5 8.5H12a4 4 0 0 1 0 8H9.5"/></svg>
+              </button>
+              <button id="review-redo-btn" class="ghost icon-btn" type="button" title="Redo (Ctrl+Y)" aria-label="Redo">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 16 8.5 12.5 12"/><path d="M15.5 8.5H8a4 4 0 0 0 0 8h2.5"/></svg>
+              </button>
+              <button id="review-find-btn" class="ghost" type="button" title="Find and replace (Ctrl+H)">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5 16.5 16.5"/></svg>
+                Find &amp; replace
+              </button>
+              <details class="menu shortcuts-menu">
+                <summary class="btn ghost icon-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5.5" width="15" height="9" rx="2"/><path d="M5.5 8.5h1M9.5 8.5h1M13.5 8.5h1M6 11.5h8"/></svg>
+                </summary>
+                <div class="menu-items menu-right shortcut-list">
+                  <p class="shortcut-title">Keyboard shortcuts</p>
+                  <div><span>Next doubtful part</span><span><kbd>Alt</kbd><kbd>N</kbd></span></div>
+                  <div><span>Previous doubtful part</span><span><kbd>Alt</kbd><kbd>P</kbd></span></div>
+                  <div><span>Looks right (mark checked)</span><span><kbd>Alt</kbd><kbd>Y</kbd></span></div>
+                  <div><span>Find &amp; replace</span><span><kbd>Ctrl</kbd><kbd>H</kbd></span></div>
+                  <div><span>Undo / redo</span><span><kbd>Ctrl</kbd><kbd>Z</kbd> <kbd>Ctrl</kbd><kbd>Y</kbd></span></div>
+                  <div><span>Approve &amp; save the page</span><span><kbd>Ctrl</kbd><kbd>Enter</kbd></span></div>
+                </div>
+              </details>
+              <button id="review-read-aloud-btn" class="ghost" type="button">🔊 Read aloud</button>
+            </div>
           </div>
           <div class="review-text-wrap">
+            <!-- Floats over the top of the editor (like a code editor's), so
+                 opening it doesn't push the text out of line with the scan. -->
+            <div id="review-find-bar" class="find-bar hidden" role="search">
+              <input type="text" id="review-find-input" placeholder="Find" aria-label="Find in the text" autocomplete="off" spellcheck="false">
+              <input type="text" id="review-replace-input" placeholder="Replace with" aria-label="Replace with" autocomplete="off" spellcheck="false">
+              <span id="review-find-count" class="find-count" aria-live="polite"></span>
+              <button id="review-find-next-btn" class="ghost" type="button" title="Select the next match (Enter)">Next</button>
+              <button id="review-replace-all-btn" type="button" title="Replace every match - undo with Ctrl+Z">Replace all</button>
+              <button id="review-find-close-btn" class="ghost icon-btn" type="button" aria-label="Close find and replace" title="Close (Esc)">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+              </button>
+            </div>
             <div id="review-line-numbers" class="review-line-numbers" aria-hidden="true"></div>
             <div class="markdown-editor">
+              <!-- Two overlays, both mirroring the textarea's text invisibly: the
+                   confidence layer paints the weak parts' background colour; the
+                   highlight layer above it carries typo underlines, the read-aloud
+                   position and ensemble disagreements. Separate layers so a typo
+                   inside a low-confidence line still gets its own underline. -->
+              <div id="review-markdown-confidence" class="markdown-highlight confidence-layer" aria-hidden="true"></div>
               <div id="review-markdown-highlight" class="markdown-highlight" aria-hidden="true"></div>
               <textarea id="review-markdown" rows="18" spellcheck="false"></textarea>
               <div id="review-line-measure" class="markdown-line-measure" aria-hidden="true"></div>
             </div>
           </div>
-          <p class="hint small">Words underlined in red are possible Thai typos - click one for suggestions.</p>
         </div>
       </div>
+      <p class="hint small confidence-legend">
+        <span class="legend-item" title="Kept as an image - read it on the scan and type the text in place of the image line"><span class="confidence-swatch confidence-unread"></span>couldn't be read - type it in from the scan</span>
+        <span class="legend-item"><span class="confidence-swatch confidence-low"></span>below 60% sure</span>
+        <span class="legend-item"><span class="confidence-swatch confidence-mid"></span>60–84% sure</span>
+        <span class="legend-item" title="Scored 85% or more, or came straight from the PDF's own text layer">plain text: 85%+ sure</span>
+        <span class="legend-item">click an outline on the scan to jump to its text</span>
+        <span class="legend-item"><span class="legend-typo">red underline</span>: possible Thai typo (click it)</span>
+      </p>
       <p id="verify-suggestion-hint" class="hint small hidden">
         This page is flagged - confidence scores aren't fully reliable (especially the
         vision-LLM's own self-reported one), so cross-checking it against a second model below
         is worth the extra API call.
       </p>
+      <!-- Provider and model for the cross-check, from the same catalog as the
+           Data Store form's picker (see renderVerifyModelOptions in app.js). -->
       <div class="row verify-row">
         <button id="review-verify-btn" class="ghost" type="button">🔍 Verify with second model</button>
-        <label for="verify-provider-select" class="sr-only">Second model</label>
+        <label for="verify-provider-select" class="sr-only">Second model's provider</label>
         <select id="verify-provider-select">
           <option value="anthropic">Claude</option>
           <option value="openai">GPT (OpenAI)</option>
         </select>
+        <label for="verify-model-select" class="sr-only">Second model</label>
+        <select id="verify-model-select"></select>
+        <input type="text" id="verify-model-custom" class="hidden" placeholder="Model id, e.g. claude-sonnet-5-5"
+               aria-label="Second model's id" autocomplete="off" spellcheck="false">
         <span id="verify-status" class="status"></span>
       </div>
+      <p id="verify-model-hint" class="hint small verify-model-hint"></p>
       <div id="verify-panel" class="verify-panel hidden">
         <div class="chunk-meta">
           <strong id="verify-agreement-label"></strong>
@@ -176,120 +403,320 @@
           the comparison above still applies.
         </p>
       </div>
-      <div class="row">
-        <button id="review-approve-btn">Approve &amp; Save</button>
+      <!-- Sticks to the bottom of the window while the review is on screen, so
+           stepping through the doubtful parts and approving never needs a
+           scroll down past the verify tools. -->
+      <div class="row review-actions">
+        <!-- Walk the doubtful parts and settle each one: correct it, type in an
+             unreadable region, or confirm it's right (see the "Doubtful parts"
+             section of app.js). -->
+        <div class="part-nav" role="group" aria-label="Doubtful parts">
+          <button id="review-prev-uncertain-btn" class="ghost icon-btn" type="button"
+                  title="Previous doubtful part (Alt+P)" aria-label="Previous doubtful part">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
+          </button>
+          <button id="review-next-uncertain-btn" class="ghost" type="button"
+                  title="Select the next part the OCR or model was unsure about, and show it on the scan (Alt+N)">
+            Next part <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg>
+          </button>
+          <span id="review-part-label" class="part-label" aria-live="polite"></span>
+          <button id="review-looks-right-btn" class="ghost" type="button" disabled
+                  title="This part is right as it is - mark it checked and go to the next (Alt+Y)">✓ Looks right</button>
+          <button id="review-type-it-btn" class="hidden" type="button"
+                  title="See the unreadable part and type what it says">✎ Type it in…</button>
+        </div>
+        <p id="review-status" class="status" role="status"></p>
+        <label class="checkbox-label" title="Keep this page flagged after saving - untick once you've checked it">
+          <input type="checkbox" id="review-needs-review-checkbox"> Still needs review
+        </label>
         <button id="review-skip-btn" class="ghost" type="button">Skip (don't save)</button>
         <button id="review-retry-btn" class="ghost hidden" type="button">Retry this page</button>
         <button id="review-cancel-btn" class="ghost" type="button">Cancel review</button>
+        <button id="review-approve-btn" type="button">Approve &amp; Save <kbd>Ctrl+Enter</kbd></button>
       </div>
-      <p id="review-status" class="status"></p>
+
+      <!-- "Type it in…": the unreadable region on its own, and a box to type
+           what it says; the text then replaces the image line. -->
+      <dialog id="review-type-dialog" class="type-dialog" aria-labelledby="review-type-title">
+        <div class="type-dialog-body">
+          <p id="review-type-title" class="type-dialog-title">Type what this part says</p>
+          <img id="review-type-image" alt="The part of the scan that couldn't be read">
+          <label for="review-type-input" class="sr-only">Text of this part</label>
+          <textarea id="review-type-input" rows="3" spellcheck="false"
+                    placeholder="Type the text exactly as it appears in the scan"></textarea>
+          <p class="hint small">It replaces the image line in the text - undo with Ctrl+Z.
+            <kbd>Ctrl</kbd><kbd>Enter</kbd> to replace, <kbd>Esc</kbd> to cancel.</p>
+          <div class="type-dialog-actions">
+            <button id="review-type-keep-btn" class="ghost" type="button"
+                    title="Leave the image in the text and mark this part checked">Keep as image</button>
+            <span class="spacer"></span>
+            <button id="review-type-cancel-btn" class="ghost" type="button">Cancel</button>
+            <button id="review-type-apply-btn" type="button">Replace with text</button>
+          </div>
+        </div>
+      </dialog>
     </div>
   </section>
 
   <section id="search" class="tab">
-    <h2>Data Search</h2>
-    <div class="row">
-      <input type="text" id="search-input" placeholder="Keyword…">
-      <button id="search-btn">Search</button>
+    <div class="page-head">
+      <div>
+        <h2>Data Search</h2>
+        <p>Search every stored page by keyword, or browse, check and export the library.</p>
+      </div>
+    </div>
+
+    <div class="card search-card">
+      <div class="search-bar">
+        <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/>
+        </svg>
+        <label for="search-input" class="sr-only">Search the library</label>
+        <input type="text" id="search-input" placeholder="Search the library - a word, a name, a phrase…">
+        <button id="search-btn">Search</button>
+      </div>
+    </div>
+    <div id="search-summary" class="search-summary hidden">
+      <span id="search-summary-text" aria-live="polite"></span>
+      <button id="search-clear-btn" class="ghost btn-sm" type="button">Clear search</button>
     </div>
     <ul id="search-results"></ul>
 
-    <h3>Browse all books</h3>
-    <p class="hint">Every uploaded source file — scanned/OCR'd PDFs and plain text/markdown alike.</p>
-    <div class="row">
-      <button id="refresh-books-btn" class="ghost" type="button">Refresh list</button>
+    <div class="section-head">
+      <div>
+        <h3>Library <span id="books-count" class="count-pill"></span></h3>
+        <p class="hint">Every uploaded file - scanned PDFs and plain text or Markdown alike.</p>
+      </div>
+      <button id="refresh-books-btn" class="ghost" type="button">Refresh</button>
+    </div>
+    <!-- Narrow the list down: by words in the name, category or labels, by
+         what still needs doing, and in which order (see renderLibrary). -->
+    <div id="library-toolbar" class="library-toolbar">
+      <div class="filter-input">
+        <svg class="filter-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5h13M6 10h8M8.5 15h3"/></svg>
+        <input type="text" id="library-filter" placeholder="Filter by name, category or label" aria-label="Filter the library" autocomplete="off">
+      </div>
+      <div class="chips chips-sm" role="radiogroup" aria-label="Which books">
+        <label class="radio-label"><input type="radio" name="library-status" value="all" checked> All <span id="library-count-all" class="chip-count"></span></label>
+        <label class="radio-label"><input type="radio" name="library-status" value="review"> Needs review <span id="library-count-review" class="chip-count"></span></label>
+        <label class="radio-label"><input type="radio" name="library-status" value="incomplete"> Incomplete <span id="library-count-incomplete" class="chip-count"></span></label>
+        <label class="radio-label"><input type="radio" name="library-status" value="ready"> Ready for publish <span id="library-count-ready" class="chip-count"></span></label>
+      </div>
+      <label class="sr-only" for="library-sort">Sort the library</label>
+      <select id="library-sort">
+        <option value="newest">Newest first</option>
+        <option value="name">Name A–Z</option>
+        <option value="review">Most to review first</option>
+      </select>
     </div>
     <div id="books-list"></div>
+    <div id="library-empty" class="empty-state hidden">
+      No books match. <button id="library-clear-filter-btn" class="link-btn" type="button">Show all books</button>
+    </div>
   </section>
 
   <section id="chat" class="tab">
-    <h2>Data Generation</h2>
-    <p class="hint">Describe a topic; every stored file that matches becomes the raw material for the mode below.</p>
-    <textarea id="chat-input" rows="3" placeholder="e.g. Compile a book from all the files containing content about how to raise a child"></textarea>
-
-    <div class="row">
-      <label class="radio-label">
-        <input type="radio" name="output-mode" id="output-mode-copy-paste" value="copy_paste">
-        Copy-paste
-      </label>
-      <label class="radio-label">
-        <input type="radio" name="output-mode" id="output-mode-generative" value="generative" checked>
-        Generative
-      </label>
+    <div class="page-head">
+      <div>
+        <h2>Data Generation</h2>
+        <p>Describe a topic. Every stored page that matches becomes the raw material for what you create.</p>
+      </div>
     </div>
-    <p class="hint small">
-      <strong>Copy-paste</strong> lists the exact matching content verbatim, with a reference for
-      each piece - no model call, nothing reworded.
-      <strong>Generative</strong> creates new material built around the matching content, keeping
-      its original wording unchanged wherever it's used, but generative in what's added around it.
-    </p>
 
-    <div id="generative-mode-row" class="row">
-      <label class="radio-label">
-        <input type="radio" name="generative-mode" id="generative-mode-text" value="text" checked>
-        Text
-      </label>
-      <label class="radio-label">
-        <input type="radio" name="generative-mode" id="generative-mode-flow" value="flow">
-        Link across books (flow)
-      </label>
-      <label class="radio-label">
-        <input type="radio" name="generative-mode" id="generative-mode-image" value="image">
-        Create image
-      </label>
-      <label class="radio-label">
-        <input type="radio" name="generative-mode" id="generative-mode-video" value="video">
-        Create short video (TikTok-style)
-      </label>
+    <div class="card">
+      <div class="card-section">
+        <label for="chat-input" class="section-label">Topic</label>
+        <textarea id="chat-input" rows="3" placeholder="e.g. Compile a book from all the files about how to raise a child"
+                  aria-describedby="chat-input-hint"></textarea>
+        <p id="chat-input-hint" class="hint small">Pages that mention these words are used. <kbd>Ctrl</kbd><kbd>Enter</kbd> to start.</p>
+      </div>
+
+      <div class="card-section">
+        <p class="section-label">Output</p>
+        <div class="segmented" role="radiogroup" aria-label="Output">
+          <label class="radio-label">
+            <input type="radio" name="output-mode" id="output-mode-copy-paste" value="copy_paste">
+            Copy-paste
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="output-mode" id="output-mode-generative" value="generative" checked>
+            Generative
+          </label>
+        </div>
+        <p class="hint small">
+          <strong>Copy-paste</strong> lists the exact matching content verbatim, with a reference for
+          each piece - no model call, nothing reworded.
+          <strong>Generative</strong> creates new material around the matching content, keeping its
+          original wording unchanged wherever it's quoted.
+        </p>
+
+        <div id="generative-mode-row" class="chips" role="radiogroup" aria-label="What to create">
+          <label class="radio-label">
+            <input type="radio" name="generative-mode" id="generative-mode-text" value="text" checked>
+            Text
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="generative-mode" id="generative-mode-flow" value="flow">
+            Link across books
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="generative-mode" id="generative-mode-image" value="image">
+            Image
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="generative-mode" id="generative-mode-video" value="video">
+            Short video
+          </label>
+        </div>
+        <p id="generative-mode-hint" class="hint small"></p>
+      </div>
+
+      <div class="card-footer">
+        <!-- Which model writes it - provider AND model, from the same catalog as
+             the Data Store form (see renderChatModelOptions). Hidden for
+             copy-paste, which calls no model. -->
+        <div id="chat-model-field" class="footer-fields">
+          <div class="row">
+            <span class="field">
+              <label for="chat-provider-select">Written by</label>
+              <select id="chat-provider-select">
+                <option value="anthropic">Claude</option>
+                <option value="openai">GPT (OpenAI)</option>
+              </select>
+            </span>
+            <label for="chat-model-select" class="sr-only">Model</label>
+            <select id="chat-model-select" aria-describedby="chat-model-hint"></select>
+            <input type="text" id="chat-model-custom" class="hidden" placeholder="Model id, e.g. claude-sonnet-5-5"
+                   aria-label="Model id" autocomplete="off" spellcheck="false">
+          </div>
+          <p id="chat-model-hint" class="hint small model-hint"></p>
+        </div>
+        <p id="chat-footer-hint" class="hint small hidden"></p>
+        <button id="chat-btn">Generate</button>
+      </div>
     </div>
-    <p id="generative-mode-hint" class="hint small"></p>
 
-    <div class="row">
-      <label for="chat-provider-select">Text model</label>
-      <select id="chat-provider-select">
-        <option value="anthropic">Claude</option>
-        <option value="openai">GPT (OpenAI)</option>
-      </select>
-      <button id="chat-btn">Generate</button>
+    <div id="chat-job" class="job-card hidden" aria-live="polite">
+      <div class="job-head">
+        <span class="job-icon" aria-hidden="true"></span>
+        <div class="job-text">
+          <strong id="chat-job-title" class="job-title"></strong>
+          <span id="chat-job-meta" class="job-meta"></span>
+        </div>
+        <div id="chat-job-actions" class="job-actions"></div>
+      </div>
+      <div id="chat-job-progress" class="progress"><div id="chat-job-bar" class="progress-bar"></div></div>
+      <details class="job-log hidden">
+        <summary>Details</summary>
+        <pre id="chat-console" class="console"></pre>
+      </details>
     </div>
     <p id="chat-status" class="status"></p>
-    <pre id="chat-console" class="console hidden"></pre>
 
-    <pre id="chat-output" class="markdown-preview hidden"></pre>
-    <div id="chat-image-result" class="hidden">
-      <img id="chat-image-el" alt="Generated image">
-      <p id="chat-image-prompt" class="hint small"></p>
-    </div>
-    <div id="chat-video-result" class="hidden">
-      <video id="chat-video-el" controls></video>
-      <p class="hint small">Narration script:</p>
-      <pre id="chat-video-script" class="markdown-preview"></pre>
+    <!-- The result, formatted for reading; Copy and Download give the
+         markdown itself. -->
+    <div id="chat-result" class="card result-card hidden">
+      <div class="result-card-head">
+        <div class="result-card-title">
+          <strong id="chat-result-title">Result</strong>
+          <span id="chat-result-meta" class="hint small"></span>
+        </div>
+        <div id="chat-result-actions" class="row result-actions">
+          <button id="chat-copy-btn" class="ghost btn-sm" type="button">Copy text</button>
+          <button id="chat-download-btn" class="ghost btn-sm" type="button">Download .md</button>
+        </div>
+      </div>
+      <div id="chat-output" class="rendered-markdown hidden"></div>
+      <div id="chat-image-result" class="hidden">
+        <img id="chat-image-el" alt="Generated image">
+        <p id="chat-image-prompt" class="hint small"></p>
+      </div>
+      <div id="chat-video-result" class="hidden">
+        <video id="chat-video-el" controls></video>
+        <p class="hint small">Narration script:</p>
+        <pre id="chat-video-script" class="markdown-preview"></pre>
+      </div>
+      <div id="chat-sources" class="sources hidden"></div>
     </div>
   </section>
 
   <section id="qna" class="tab">
-    <h2>QnA</h2>
-    <p class="hint">
-      Handwritten question slips (Thai or English). Claude reads every page, then you check each
-      page against its scan and mark it done. Needs an Anthropic key (<strong>API Keys</strong>
-      panel above, or the backend's environment) - roughly US$0.06 per page.
-    </p>
-    <div class="row">
-      <input type="file" id="qna-file-input" accept=".pdf">
-      <button id="qna-upload-btn">Upload &amp; transcribe</button>
+    <div class="page-head">
+      <div>
+        <h2>QnA</h2>
+        <p>Handwritten question slips, in Thai or English. Claude reads every page, then you check each
+          page against its scan and mark it done.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-section">
+        <p class="section-label">Scanned slips (PDF)</p>
+        <label id="qna-dropzone" class="dropzone" for="qna-file-input">
+          <input type="file" id="qna-file-input" class="dropzone-input" accept=".pdf" aria-describedby="qna-file-hint">
+          <span class="dropzone-empty">
+            <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5V4.5M7.5 9 12 4.5 16.5 9"/><path d="M4.5 14.5v3a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg>
+            <span class="dropzone-title"><span class="dropzone-link">Choose a PDF</span> or drag it here</span>
+            <span class="dropzone-hint">One page per slip, or several slips per file</span>
+          </span>
+          <span class="dropzone-file">
+            <span id="qna-file-badge" class="file-badge">PDF</span>
+            <span class="file-chosen-text">
+              <strong id="qna-file-name"></strong>
+              <span id="qna-file-meta" class="file-chosen-meta"></span>
+            </span>
+            <span class="dropzone-change">Change</span>
+            <button id="qna-file-clear-btn" class="ghost icon-btn" type="button" aria-label="Remove the chosen file" title="Remove">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+            </button>
+          </span>
+        </label>
+        <p id="qna-file-error" class="field-error hidden" role="alert"></p>
+      </div>
+      <div class="card-footer">
+        <p id="qna-file-hint" class="hint small">Needs an Anthropic key (<strong>API keys</strong>, top right,
+          or the server's own) - roughly US$0.06 per page.</p>
+        <button id="qna-upload-btn">Upload &amp; transcribe</button>
+      </div>
+    </div>
+    <div id="qna-job" class="job-card hidden" aria-live="polite">
+      <div class="job-head">
+        <span class="job-icon" aria-hidden="true"></span>
+        <div class="job-text">
+          <strong id="qna-job-title" class="job-title"></strong>
+          <span id="qna-job-meta" class="job-meta"></span>
+        </div>
+        <div id="qna-job-actions" class="job-actions"></div>
+      </div>
+      <div id="qna-job-progress" class="progress"><div id="qna-job-bar" class="progress-bar"></div></div>
+      <details class="job-log hidden">
+        <summary>Details</summary>
+        <pre id="qna-console" class="console"></pre>
+      </details>
     </div>
     <p id="qna-status" class="status"></p>
-    <pre id="qna-console" class="console hidden"></pre>
 
-    <h3>Documents</h3>
-    <div class="row">
-      <button id="qna-refresh-btn" class="ghost" type="button">Refresh list</button>
+    <div class="section-head">
+      <div>
+        <h3>Documents</h3>
+        <p class="hint">Open one to check its pages against the scans.</p>
+      </div>
+      <button id="qna-refresh-btn" class="ghost" type="button">Refresh</button>
     </div>
     <div id="qna-documents"></div>
 
     <div id="qna-review-panel" class="review-panel hidden">
-      <div class="row review-header">
-        <strong id="qna-doc-title"></strong>
+      <div class="review-session">
+        <div class="review-session-text">
+          <span class="review-session-label">Checking</span>
+          <strong id="qna-doc-title" class="review-file-name"></strong>
+        </div>
+        <div class="review-session-progress" title="Pages marked done">
+          <div class="progress progress-sm"><div id="qna-done-bar" class="progress-bar"></div></div>
+          <span id="qna-done-text" class="hint small"></span>
+        </div>
+      </div>
+      <div class="row review-header qna-nav">
         <label for="qna-page-select" class="sr-only">Page</label>
         <select id="qna-page-select"></select>
         <button id="qna-prev-btn" class="ghost" type="button">&#9664; Prev</button>
@@ -311,7 +738,10 @@
           </div>
         </div>
         <div class="review-col qna-fields">
-          <h3><label for="qna-text">Text</label> <span class="hint small">(editable - same line breaks as the paper)</span></h3>
+          <div class="row review-col-header">
+            <h3><label for="qna-text">Text</label></h3>
+            <span class="hint small qna-text-note">Editable - same line breaks as the paper</span>
+          </div>
           <div class="qna-text-wrap">
             <div id="qna-line-numbers" class="qna-line-numbers" aria-hidden="true"></div>
             <div class="markdown-editor qna-editor qna-text-editor">
@@ -335,10 +765,11 @@
           <textarea id="qna-notes" rows="3"></textarea>
         </div>
       </div>
-      <div class="row">
-        <button id="qna-done-btn" type="button">&#9989; Mark done &amp; next</button>
+      <!-- Sticks to the bottom of the window, like the Data Store review's. -->
+      <div class="row review-actions qna-actions">
+        <span id="qna-save-status" class="status" role="status"></span>
         <button id="qna-save-btn" class="ghost" type="button">Save (keep in review)</button>
-        <span id="qna-save-status" class="status"></span>
+        <button id="qna-done-btn" type="button">&#10003; Mark done &amp; next <kbd>Ctrl+Enter</kbd></button>
       </div>
     </div>
   </section>
@@ -349,6 +780,11 @@
      tab is active. -->
 <div id="spellcheck-menu" class="spellcheck-menu hidden" role="menu"></div>
 
+<!-- Short confirmations ("Copied", "Label added") that fade by themselves -
+     see showToast in app.js. -->
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="render.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

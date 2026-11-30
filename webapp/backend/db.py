@@ -15,6 +15,8 @@ markdown only). There's no migration for that - delete data/ajandb.sqlite3
 and re-upload if you have an old database file; nothing here reads the old
 column layout.
 """
+import hashlib
+import html
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -24,7 +26,10 @@ DEFAULT_DB_PATH = os.path.join(
 )
 
 
-def get_connection(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def get_connection(db_path: str | None = None) -> sqlite3.Connection:
+    # Resolved per call rather than as a default argument, so the test suite
+    # can point every un-patched caller at a throwaway database (conftest.py).
+    db_path = db_path or DEFAULT_DB_PATH
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -84,6 +89,19 @@ def init_db(conn: sqlite3.Connection):
             PRIMARY KEY (source_filename, total_pages, label_key)
         );
 
+        -- Serves the "latest row per page" lookups (browsing and search).
+        CREATE INDEX IF NOT EXISTS documents_page_version ON documents
+            (source_filename, total_pages, page_number, uploaded_at, id);
+
+        -- Which file content each (source_filename, total_pages) book key
+        -- belongs to - see claim_book_name().
+        CREATE TABLE IF NOT EXISTS book_sources (
+            source_filename TEXT NOT NULL,
+            total_pages INTEGER NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            PRIMARY KEY (source_filename, total_pages)
+        );
+
         CREATE TABLE IF NOT EXISTS qna_documents (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             source_filename TEXT NOT NULL,
@@ -109,6 +127,95 @@ def init_db(conn: sqlite3.Connection):
         """
     )
     conn.commit()
+
+
+def _book_has_rows(conn: sqlite3.Connection, source_filename: str, total_pages: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM documents WHERE source_filename = ? AND total_pages = ? LIMIT 1",
+        (source_filename, total_pages),
+    ).fetchone() is not None
+
+
+def _numbered_name(source_filename: str, n: int) -> str:
+    if n == 1:
+        return source_filename
+    stem, ext = os.path.splitext(source_filename)
+    return f"{stem} ({n}){ext}"
+
+
+def claim_book_name(conn: sqlite3.Connection, source_filename: str, total_pages: int,
+                    content_sha256: str, legacy_sha256=None) -> str:
+    """Returns the name a file's pages should be stored under, so that one
+    (source_filename, total_pages) book key only ever holds one file's content.
+
+    A book is identified by that pair throughout this app (see list_books()),
+    so two *different* files that share a name and page count - two
+    unrelated 10-page "notes.pdf" - used to merge into one book: labels,
+    approval and the retained original shared, and pages from both mixed.
+    Now the first claims "notes.pdf"; a different file gets "notes (2).pdf",
+    and so on. The *same* file (same SHA-256) gets its existing name back,
+    so re-uploading a file still replaces that book's pages as before.
+
+    Books stored before this table existed have no recorded hash.
+    `legacy_sha256(name)`, if given, returns the hash of whatever file is
+    known to back that name (a retained original, a resumable review
+    source), or None; a name with pages but no known content is treated as
+    a different file - an extra "(2)" book is visible and deletable, while
+    a wrong merge silently mixes two documents. With `legacy_sha256`, a
+    claim that has neither pages nor a stored file behind it is stale and
+    gets reused.
+
+    Runs as one IMMEDIATE transaction, so two uploads racing for the same
+    name can't both claim it."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        n = 1
+        while True:
+            candidate = _numbered_name(source_filename, n)
+            n += 1
+            row = conn.execute(
+                "SELECT content_sha256 FROM book_sources WHERE source_filename = ? AND total_pages = ?",
+                (candidate, total_pages),
+            ).fetchone()
+            if row is not None:
+                if row["content_sha256"] == content_sha256:
+                    break
+                if (legacy_sha256 is not None and legacy_sha256(candidate) is None
+                        and not _book_has_rows(conn, candidate, total_pages)):
+                    # A stale claim - no pages and no stored file behind it
+                    # (e.g. an upload that failed before saving anything).
+                    conn.execute(
+                        "UPDATE book_sources SET content_sha256 = ? "
+                        "WHERE source_filename = ? AND total_pages = ?",
+                        (content_sha256, candidate, total_pages),
+                    )
+                    break
+                continue
+            known = legacy_sha256(candidate) if legacy_sha256 else None
+            if known is not None and known != content_sha256:
+                continue
+            if known is None and _book_has_rows(conn, candidate, total_pages):
+                continue
+            conn.execute(
+                "INSERT INTO book_sources (source_filename, total_pages, content_sha256) VALUES (?, ?, ?)",
+                (candidate, total_pages, content_sha256),
+            )
+            break
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return candidate
+
+
+def file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def insert_chunks(conn: sqlite3.Connection, source_filename: str, source_type: str,
@@ -212,9 +319,10 @@ def list_books(conn: sqlite3.Connection) -> list[dict]:
     one logical upload instead, since every insert for the same file is
     told the file's true total page count - so it's used as the group key,
     with the group's lowest row id serving as a lightweight "book id" for
-    get_book_chunks()/export. Two different files that happen to share both
-    a filename and a page count would incorrectly merge into one entry; a
-    real book id column would be the fix if that ever matters in practice.
+    get_book_chunks()/export. Two different files that share both a
+    filename and a page count can't merge into one entry: every ingest path
+    claims its name through claim_book_name() first, which gives a second,
+    different file "name (2).ext" instead.
 
     `ready_for_publish` comes from the separate book_flags table (see
     set_ready_for_publish()) keyed the same way, defaulting to 0/false for
@@ -356,8 +464,13 @@ def delete_book(conn: sqlite3.Connection, book_id: int) -> int:
         "DELETE FROM book_labels WHERE source_filename = ? AND total_pages = ?",
         (source_filename, total_pages),
     )
+    deleted = cur.rowcount
+    conn.execute(  # frees the name for whatever file is uploaded under it next
+        "DELETE FROM book_sources WHERE source_filename = ? AND total_pages = ?",
+        (source_filename, total_pages),
+    )
     conn.commit()
-    return cur.rowcount
+    return deleted
 
 
 def get_book_chunks(conn: sqlite3.Connection, book_id: int) -> list[dict] | None:
@@ -393,7 +506,25 @@ def _sanitize_fts_query(query: str) -> str:
     return " OR ".join(f'"{t}"' for t in tokens)
 
 
+# Private-use code points FTS5's snippet() wraps each match in, swapped for
+# real <mark> tags only after the surrounding document text is HTML-escaped.
+# Asking snippet() for '<mark>' directly would leave whatever markup the
+# document itself contains (an uploaded file's literal `<img onerror=...>`)
+# live in the result the frontend renders as HTML.
+_SNIPPET_OPEN = ""
+_SNIPPET_CLOSE = ""
+
+
+def _snippet_to_html(raw: str | None) -> str:
+    """Escapes an FTS5 snippet for HTML, keeping only its match highlights as
+    <mark> elements - the one piece of markup `snippet` is documented to carry."""
+    escaped = html.escape(raw or "", quote=True)
+    return escaped.replace(_SNIPPET_OPEN, "<mark>").replace(_SNIPPET_CLOSE, "</mark>")
+
+
 def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
+    """Keyword search. Each result's `snippet` is safe-to-render HTML: the
+    matched excerpt, escaped, with matches wrapped in <mark>."""
     if not query.strip():
         return []
     fts_query = _sanitize_fts_query(query)
@@ -402,16 +533,30 @@ def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
         SELECT documents.id, documents.source_filename, documents.source_type,
                documents.page_number, documents.total_pages, documents.uploaded_at,
                documents.category, documents.confidence, documents.needs_review,
-               snippet(documents_fts, 1, '<mark>', '</mark>', '…', 12) AS snippet
+               snippet(documents_fts, 1, ?, ?, '…', 12) AS snippet
         FROM documents_fts
         JOIN documents ON documents.id = documents_fts.rowid
         WHERE documents_fts MATCH ?
+          -- Current pages only: a page re-uploaded since (see
+          -- _LATEST_PER_PAGE_CTE) keeps its old row, and that superseded
+          -- text must not come back through search or content generation.
+          AND NOT EXISTS (
+              SELECT 1 FROM documents newer
+              WHERE newer.source_filename = documents.source_filename
+                AND newer.total_pages = documents.total_pages
+                AND newer.page_number = documents.page_number
+                AND (newer.uploaded_at > documents.uploaded_at
+                     OR (newer.uploaded_at = documents.uploaded_at AND newer.id > documents.id))
+          )
         ORDER BY rank
         LIMIT ?
         """,
-        (fts_query, limit),
+        (_SNIPPET_OPEN, _SNIPPET_CLOSE, fts_query, limit),
     ).fetchall()
-    return [dict(r) for r in rows]
+    results = [dict(r) for r in rows]
+    for r in results:
+        r["snippet"] = _snippet_to_html(r["snippet"])
+    return results
 
 
 # --- QnA (handwritten question slips, see backend/qna.py) ---
@@ -478,26 +623,38 @@ def qna_pages_to_transcribe(conn: sqlite3.Connection, document_id: int) -> list[
     return [r["page_number"] for r in rows]
 
 
+# Statuses a transcription result may still land on. Anything else means a
+# reviewer has saved the page since this transcription was requested (or it
+# was deleted), and a late model response must not overwrite their work.
+_QNA_TRANSCRIBABLE = "('pending', 'error')"
+
+
 def save_qna_transcription(conn: sqlite3.Connection, document_id: int, page_number: int,
                            confidence: str, text: str, clean: str, fixes: str, notes: str,
-                           ai_json: str, status: str = "review"):
-    conn.execute(
-        """
+                           ai_json: str, status: str = "review") -> bool:
+    """Stores a model transcription - only if the page is still waiting for
+    one. Returns False (and changes nothing) if it's already in review/done."""
+    cur = conn.execute(
+        f"""
         UPDATE qna_pages SET status = ?, confidence = ?, text = ?, clean = ?, fixes = ?,
                              notes = ?, ai_json = ?, error = NULL
-        WHERE document_id = ? AND page_number = ?
+        WHERE document_id = ? AND page_number = ? AND status IN {_QNA_TRANSCRIBABLE}
         """,
         (status, confidence, text, clean, fixes, notes, ai_json, document_id, page_number),
     )
     conn.commit()
+    return cur.rowcount > 0
 
 
-def set_qna_page_error(conn: sqlite3.Connection, document_id: int, page_number: int, error: str):
-    conn.execute(
-        "UPDATE qna_pages SET status = 'error', error = ? WHERE document_id = ? AND page_number = ?",
+def set_qna_page_error(conn: sqlite3.Connection, document_id: int, page_number: int, error: str) -> bool:
+    """Same guard as save_qna_transcription: never flips a reviewed page back to 'error'."""
+    cur = conn.execute(
+        f"UPDATE qna_pages SET status = 'error', error = ? "
+        f"WHERE document_id = ? AND page_number = ? AND status IN {_QNA_TRANSCRIBABLE}",
         (error, document_id, page_number),
     )
     conn.commit()
+    return cur.rowcount > 0
 
 
 def update_qna_page(conn: sqlite3.Connection, page_id: int, text: str, clean: str, fixes: str,

@@ -25,6 +25,30 @@ class _FakeMessages:
 class _FakeAnthropic:
     def __init__(self, response_text, api_key=None):
         self.messages = _FakeMessages(response_text)
+        # The default model (claude-opus-5-5) goes through the beta endpoint,
+        # for the server-side refusal fallback.
+        self.beta = SimpleNamespace(messages=self.messages)
+
+
+class _RecordingAnthropic:
+    """Records which endpoint was called with which arguments, and answers
+    with `stop_reason` and a thinking block in front of the text, the way
+    the current Claude models do."""
+    calls = []
+
+    def __init__(self, api_key=None, stop_reason="end_turn", text=None):
+        reply = SimpleNamespace(
+            stop_reason=stop_reason,
+            content=[SimpleNamespace(type="thinking", thinking=""), _FakeTextBlock(text or _sample_response_json())])
+
+        def make(endpoint):
+            def create(**kwargs):
+                _RecordingAnthropic.calls.append((endpoint, kwargs))
+                return reply
+            return SimpleNamespace(create=create)
+
+        self.messages = make("messages")
+        self.beta = SimpleNamespace(messages=make("beta"))
 
 
 class _FakeOpenAIMessage:
@@ -158,7 +182,79 @@ def test_extract_page_with_vision_defaults_openai_model_when_omitted(monkeypatch
 
     monkeypatch.setattr(vision_ocr, "OpenAI", _RecordingOpenAI)
     vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="openai", api_key="fake")
-    assert seen["model"] == "gpt-4o"
+    assert seen["model"] == "gpt-6.2-sol"
+
+
+def test_openai_calls_use_max_completion_tokens_with_room_for_reasoning(monkeypatch):
+    """OpenAI's current models are reasoning models: they reject max_tokens,
+    and reasoning counts against the limit - 4096 could cut a page off."""
+    seen = {}
+
+    def create(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=_sample_response_json(), refusal=None), finish_reason="stop")])
+
+    monkeypatch.setattr(vision_ocr, "OpenAI", lambda api_key=None: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="openai", model="gpt-6-luna", api_key="fake")
+    assert "max_tokens" not in seen
+    assert seen["max_completion_tokens"] >= 16000
+
+
+def _openai_answering(**choice):
+    def create(**kwargs):
+        defaults = {"message": SimpleNamespace(content=_sample_response_json(), refusal=None),
+                    "finish_reason": "stop"}
+        return SimpleNamespace(choices=[SimpleNamespace(**{**defaults, **choice})])
+    return lambda api_key=None: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def test_openai_cut_off_or_refused_page_raises_a_clear_error(monkeypatch):
+    import pytest
+    monkeypatch.setattr(vision_ocr, "OpenAI", _openai_answering(finish_reason="length"))
+    with pytest.raises(RuntimeError, match="cut off"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="openai", api_key="fake")
+    monkeypatch.setattr(vision_ocr, "OpenAI", _openai_answering(
+        message=SimpleNamespace(content=None, refusal="I can't help with that.")))
+    with pytest.raises(RuntimeError, match="declined"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="openai", api_key="fake")
+
+
+def test_claude_models_with_a_server_side_fallback_get_it_and_others_dont(monkeypatch):
+    monkeypatch.setattr(vision_ocr, "Anthropic", _RecordingAnthropic)
+    _RecordingAnthropic.calls = []
+    for model in ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-4-6"):
+        blocks = vision_ocr.extract_page_with_vision(_tiny_png_bytes(), model=model, api_key="fake")
+        assert len(blocks) == 3  # the thinking block in front of the text is skipped
+    by_model = {kwargs["model"]: (endpoint, kwargs) for endpoint, kwargs in _RecordingAnthropic.calls}
+    for model in ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"):
+        endpoint, kwargs = by_model[model]
+        assert endpoint == "beta" and kwargs["fallbacks"] == "default"
+        assert kwargs["betas"] == ["server-side-fallback-2026-07-01"]
+    for model in ("claude-haiku-5-5", "claude-sonnet-4-6"):  # no server-side fallback for these
+        endpoint, kwargs = by_model[model]
+        assert endpoint == "messages" and "fallbacks" not in kwargs
+    assert all(kwargs["max_tokens"] >= 16000 for _, kwargs in _RecordingAnthropic.calls)
+
+
+def test_claude_refusal_or_cut_off_raises_a_clear_error(monkeypatch):
+    import pytest
+    monkeypatch.setattr(vision_ocr, "Anthropic", lambda api_key=None: _RecordingAnthropic(stop_reason="refusal"))
+    with pytest.raises(RuntimeError, match="declined"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), api_key="fake")
+    monkeypatch.setattr(vision_ocr, "Anthropic", lambda api_key=None: _RecordingAnthropic(
+        stop_reason="max_tokens", text='{"blocks": [{"type": "text", "te'))
+    with pytest.raises(RuntimeError, match="cut off"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), api_key="fake")
+
+
+def test_prompt_asks_for_one_block_per_paragraph_and_the_unsure_words():
+    prompt = vision_ocr.PROMPT
+    assert "ONE BLOCK PER PARAGRAPH" in prompt
+    assert "indented" in prompt  # what marks a new paragraph
+    assert "ธรรมเทศนา" in prompt  # how a line-split word is mended
+    assert '"unsure"' in prompt
 
 
 def test_extract_page_with_vision_rejects_unknown_provider():

@@ -15,8 +15,9 @@ entirely to the model call, which is what it's actually good at.
 
 Two providers, same prompt/output contract - pick whichever API key you
 actually have:
-  - "anthropic" (default): claude-sonnet-5. Needs ANTHROPIC_API_KEY.
-  - "openai": gpt-4o. Needs OPENAI_API_KEY.
+  - "anthropic" (default): claude-opus-5-5. Needs ANTHROPIC_API_KEY.
+  - "openai": gpt-6.2-sol. Needs OPENAI_API_KEY.
+  (Defaults come from backend/models.py, the one catalog for every feature.)
 Neither key is the same thing as a claude.ai or ChatGPT Plus subscription -
 both are separate, billed-by-usage API credentials from each provider's own
 developer console. The test suite mocks both clients, consistent with the
@@ -42,12 +43,7 @@ _IMAGE_MARKDOWN_RE = re.compile(r"!\[([^\]]*)\]\((?:/images/[^)]*|data:image/[^)
 def _strip_embedded_images(markdown: str) -> str:
     return _IMAGE_MARKDOWN_RE.sub(lambda m: f"[{m.group(1) or 'image'}]", markdown)
 
-DEFAULT_PROVIDER = "anthropic"
-
-DEFAULT_MODEL_BY_PROVIDER = {
-    "anthropic": "claude-sonnet-5",
-    "openai": "gpt-4o",
-}
+from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # one catalog for every feature
 
 _API_KEY_ENV_VAR = {
     "anthropic": "ANTHROPIC_API_KEY",
@@ -176,11 +172,17 @@ def compile_copy_paste(instruction: str, conn, max_sources: int = 20) -> dict:
     return {"markdown": markdown, "sources": [doc["label"] for doc in docs]}
 
 
+# Room for the generated piece plus the reasoning the current models of both
+# providers do first (it counts against this limit). Only tokens actually
+# generated are billed.
+_MAX_OUTPUT_TOKENS = 16000
+
+
 def _call_anthropic(user_message: str, model: str, api_key: str, system_prompt: str) -> str:
     client = Anthropic(api_key=api_key)
     response = client.messages.create(
         model=model,
-        max_tokens=8192,
+        max_tokens=_MAX_OUTPUT_TOKENS,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
@@ -191,7 +193,8 @@ def _call_openai(user_message: str, model: str, api_key: str, system_prompt: str
     client = OpenAI(api_key=api_key)
     response = client.chat.completions.create(
         model=model,
-        max_tokens=8192,
+        # max_completion_tokens: OpenAI's reasoning models reject max_tokens.
+        max_completion_tokens=_MAX_OUTPUT_TOKENS,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_message},
@@ -206,9 +209,11 @@ _CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai}
 def compile_book(instruction: str, conn, provider: str = None, model: str = None,
                   api_key: str = None, mode: str = "text", max_sources: int = 20,
                   max_chars_per_source: int = 8000) -> dict:
-    """Returns {"markdown": str, "sources": [filename, ...]}. `provider` picks
-    which API this calls ("anthropic" or "openai", default "anthropic" or
-    $LLM_PROVIDER); `model` defaults to that provider's flagship model.
+    """Returns {"markdown": str, "sources": [filename, ...], "provider": str,
+    "model": str} - the last two saying which model wrote it, so the UI can
+    name it. `provider` picks which API this calls ("anthropic" or "openai",
+    default "anthropic" or $LLM_PROVIDER); `model` defaults to that
+    provider's flagship model.
 
     `mode` picks which of _SYSTEM_PROMPTS drives the generation: "text"
     (default, plain generative synthesis), "flow" (explicitly links the
@@ -232,6 +237,8 @@ def compile_book(instruction: str, conn, provider: str = None, model: str = None
                 "relevant files first, or rephrase the instruction."
             ),
             "sources": [],
+            "provider": provider,
+            "model": model,
         }
 
     env_var = _API_KEY_ENV_VAR[provider]
@@ -258,4 +265,4 @@ def compile_book(instruction: str, conn, provider: str = None, model: str = None
 
     markdown = _CALLERS[provider](user_message, model, resolved_key, _SYSTEM_PROMPTS[mode])
 
-    return {"markdown": markdown, "sources": source_labels}
+    return {"markdown": markdown, "sources": source_labels, "provider": provider, "model": model}

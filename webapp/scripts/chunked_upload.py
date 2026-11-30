@@ -61,9 +61,13 @@ def _load_state(pdf_path: str) -> dict:
 
 
 def _save_state(pdf_path: str, state: dict):
+    # Written to a temp file and swapped in, so an interruption mid-write
+    # can't leave a truncated state file that breaks the next --resume.
     os.makedirs(STATE_DIR, exist_ok=True)
-    with open(_state_path(pdf_path), "w") as f:
+    path = _state_path(pdf_path)
+    with open(path + ".tmp", "w") as f:
         json.dump(state, f)
+    os.replace(path + ".tmp", path)
 
 
 def _page_ranges(total_pages: int, chunk_size: int) -> list[tuple[int, int]]:
@@ -92,11 +96,14 @@ def process_pdf(pdf_path: str, db_path: str = None, chunk_size: int = 5,
     `progress`, if given, is called with a one-line status string after each
     range - the CLI uses it to print; tests can capture it into a list.
 
-    Returns {"total_pages", "ranges_done", "ranges_failed", "chunk_ids"}.
+    Returns {"book_name", "total_pages", "ranges_done", "ranges_failed", "chunk_ids"} -
+    `book_name` is the file's name, or "name (2).pdf" etc. if a different
+    file already holds that name and page count (see db.claim_book_name).
     Safe to interrupt and re-run with resume=True: ranges already recorded
     in the on-disk state file (see STATE_DIR) are skipped."""
     db_path = db_path or db.DEFAULT_DB_PATH
     filename = os.path.basename(pdf_path)
+    content_sha256 = db.file_sha256(pdf_path)
 
     src = fitz.open(pdf_path)
     total_pages = src.page_count
@@ -104,16 +111,42 @@ def process_pdf(pdf_path: str, db_path: str = None, chunk_size: int = 5,
 
     ranges = _page_ranges(total_pages, chunk_size)
     state = _load_state(pdf_path) if resume else {"done_ranges": []}
+    # Recorded progress only applies to the same file content going into the
+    # same database - otherwise --resume would skip ranges that were never
+    # stored where they're now wanted. (Older state files lack both fields.)
+    stale = [what for what, key, current in (
+        ("the file has changed", "content_sha256", content_sha256),
+        ("a different database is being used", "db_path", os.path.abspath(db_path)),
+    ) if state.get(key) not in (None, current)]
+    if stale:
+        if progress:
+            progress(f"Ignoring saved progress - {' and '.join(stale)} since the last run")
+        state = {"done_ranges": []}
+    legacy_resume = bool(state["done_ranges"]) and "content_sha256" not in state
+    state["content_sha256"] = content_sha256
+    state["db_path"] = os.path.abspath(db_path)
     done_ranges = {tuple(r) for r in state["done_ranges"]}
 
     conn = db.get_connection(db_path)
+    # A different file already stored under this name and page count gets a
+    # "name (2).pdf" book of its own instead of merging - see
+    # db.claim_book_name(). Resuming a run that predates content hashes
+    # adopts its own earlier pages, which are known to be this same file.
+    book_name = db.claim_book_name(
+        conn, filename, total_pages, content_sha256,
+        legacy_sha256=(lambda name: content_sha256 if name == filename else None) if legacy_resume else None)
+    if book_name != filename and progress:
+        progress(f"A different {filename} with {total_pages} pages is already stored - "
+                 f"saving this one as {book_name}")
+
     resolved_category = (category or "").strip() or None
     if resolved_category is None:
         # Resuming (or re-running) an already-started book should keep using
         # whatever category its earlier chunks got, rather than suggesting a
         # fresh one from whatever page range happens to run first this time.
         existing = conn.execute(
-            "SELECT category FROM documents WHERE source_filename = ? LIMIT 1", (filename,)
+            "SELECT category FROM documents WHERE source_filename = ? AND total_pages = ? LIMIT 1",
+            (book_name, total_pages),
         ).fetchone()
         if existing:
             resolved_category = existing["category"]
@@ -156,7 +189,7 @@ def process_pdf(pdf_path: str, db_path: str = None, chunk_size: int = 5,
                     sample_text, provider=provider, model=model, api_key=api_key) or "Uncategorized"
 
             ids = db.insert_chunks(
-                conn, filename, "pdf", resolved_category, chunks, total_pages=total_pages)
+                conn, book_name, "pdf", resolved_category, chunks, total_pages=total_pages)
             chunk_ids.extend(ids)
 
             done_ranges.add((start, end))
@@ -169,6 +202,7 @@ def process_pdf(pdf_path: str, db_path: str = None, chunk_size: int = 5,
         conn.close()
 
     return {
+        "book_name": book_name,
         "total_pages": total_pages,
         "ranges_done": sorted(done_ranges),
         "ranges_failed": ranges_failed,

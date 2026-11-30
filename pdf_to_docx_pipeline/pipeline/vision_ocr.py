@@ -21,12 +21,19 @@ only fall back to this one for pages/documents where it clearly fails.
 
 Two providers, same prompt/output contract - pick whichever API key you
 actually have:
-  - "anthropic" (default): claude-sonnet-5, or claude-opus-4-8 for the
-    hardest handwriting-heavy/messy-scan pages. Needs ANTHROPIC_API_KEY.
-  - "openai": gpt-4o. Needs OPENAI_API_KEY.
+  - "anthropic" (default): claude-opus-5-5; claude-fable-5-2 for the very
+    hardest pages, claude-sonnet-5-5 / claude-haiku-5-5 for cheaper, faster
+    runs on clean print. Needs ANTHROPIC_API_KEY.
+  - "openai": gpt-6.2-sol; gpt-6.2-astra (most capable), gpt-6.1-terra,
+    gpt-6-luna (cheapest). Needs OPENAI_API_KEY.
+(The webapp's model picker lists these with prices - webapp/backend/models.py.)
 Neither key is the same thing as a claude.ai or ChatGPT Plus subscription -
 both are separate, billed-by-usage API credentials from each provider's own
 developer console.
+
+The current models of both providers reason before they answer, and that
+reasoning counts against the output-token limit - hence the generous
+_MAX_OUTPUT_TOKENS below (only tokens actually generated are billed).
 """
 import base64
 import json
@@ -39,20 +46,34 @@ from openai import OpenAI
 DEFAULT_PROVIDER = "anthropic"
 
 DEFAULT_MODEL_BY_PROVIDER = {
-    "anthropic": "claude-sonnet-5",  # claude-haiku-4-5-20251001 is cheaper/faster
-                                      # for straightforward pages; claude-opus-4-8
-                                      # for the hardest handwriting-heavy pages.
-    "openai": "gpt-4o",
+    # Kept in step with webapp/backend/models.py, the catalog the app's model
+    # picker shows (with the cheaper/stronger alternatives and prices).
+    "anthropic": "claude-opus-5-5",
+    "openai": "gpt-6.2-sol",
 }
+
+# Reasoning tokens count against this limit on the current models of both
+# providers, on top of a dense page's JSON - 4096 could cut a page off
+# mid-answer. Only tokens actually generated are billed. (Anthropic's SDK
+# accepts this without streaming.)
+_MAX_OUTPUT_TOKENS = 16000
+
+# Claude models that accept the server-side refusal fallback: a page a
+# safety classifier declines by mistake is re-run on another model instead
+# of failing. Claude Haiku 5.5 has no server-side fallback, and older models
+# predate the parameter, so they're called without it.
+_ANTHROPIC_FALLBACK_MODELS = frozenset({
+    "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
+})
 
 PROMPT = """You are digitising a scanned book/document page for a Word document.
 
 Return ONLY a JSON object (no markdown fences, no commentary) shaped like:
 {
   "blocks": [
-    {"type": "text", "language": "th", "text": "...", "bbox": [x0, y0, x1, y1], "confidence": 95},
+    {"type": "text", "language": "th", "text": "...", "bbox": [x0, y0, x1, y1], "confidence": 95, "unsure": []},
     {"type": "photo", "bbox": [x0, y0, x1, y1]},
-    {"type": "handwriting", "text": "best-effort transcription, or null if illegible", "bbox": [x0, y0, x1, y1], "confidence": 60}
+    {"type": "handwriting", "text": "best-effort transcription, or null if illegible", "bbox": [x0, y0, x1, y1], "confidence": 60, "unsure": ["..."]}
   ]
 }
 
@@ -60,16 +81,30 @@ Rules:
 - List blocks in natural top-to-bottom reading order.
 - "bbox" is [left, top, right, bottom] as FRACTIONS of the image width/height (0.0-1.0), tightly
   cropping just that block.
-- "type": "text" for any printed/typed text (merge into natural paragraphs, don't break every line).
+- "type": "text" for any printed/typed text, ONE BLOCK PER PARAGRAPH: keep the page's own paragraph
+  structure exactly. A new paragraph starts where a line is indented, after a visible gap between
+  lines, or after a heading. Never put two paragraphs into one block, and never split one paragraph
+  into several blocks. A heading or title, a page number, a running header and a footer are each a
+  block of their own.
   "photo" for photographs, illustrations, decorative graphics - do not attempt to transcribe these,
   just give an accurate bbox. "handwriting" for handwritten notes/annotations - attempt a real
   transcription; if genuinely illegible, set "text" to null rather than guessing.
+- Inside a block, join the page's wrapped lines into continuous text - where the page simply ran out
+  of width is not a break in the text. Drop a hyphen that only splits a word across two lines (Thai
+  "ธรรม-" + "เทศนา" becomes "ธรรมเทศนา"), and add no space where a Thai word or phrase just continues
+  on the next line. Keep a line break ("\\n") only where the text itself breaks its lines: verse,
+  lists, addresses.
 - "language" (text blocks only): best-guess language code (e.g. "th", "en"). If a block mixes
   languages, pick the dominant one.
 - "confidence" (text and handwriting blocks only, omit for photo): your own honest 0-100 estimate
   of how certain you are the transcription is fully correct. 100 = certain and unambiguous, lower
   for unclear handwriting, damaged/blurry print, or guessed characters. Be genuinely self-critical -
   this drives a human-review flag downstream, so an overconfident score defeats its purpose.
+- "unsure" (text and handwriting blocks): every piece of "text" you are not certain you read
+  correctly - an unclear character, a guessed word, a smudged number - each copied exactly,
+  character for character, from "text", together with a neighbouring word or two so it is unique on
+  the page. [] if you are certain of every character. A reviewer checks exactly these spots against
+  the scan, so list every guess.
 - Transcribe text exactly as written, including any errors in the original - don't correct or
   modernise spelling.
 - Do not skip page numbers, headers, or footers - include them as their own text blocks.
@@ -205,11 +240,17 @@ _API_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"
 _PROVIDER_DISPLAY_NAME = {"anthropic": "Anthropic", "openai": "OpenAI"}
 
 
+def _cut_off_error(model: str) -> RuntimeError:
+    return RuntimeError(
+        f"{model}'s answer for this page was cut off at the output limit before the transcription "
+        "was complete - retry the page, or pick a different model for it.")
+
+
 def _call_anthropic(png_bytes: bytes, model: str, api_key: str) -> str:
     client = Anthropic(api_key=api_key)
-    response = client.messages.create(
+    request = dict(
         model=model,
-        max_tokens=4096,
+        max_tokens=_MAX_OUTPUT_TOKENS,
         messages=[{
             "role": "user",
             "content": [
@@ -221,6 +262,19 @@ def _call_anthropic(png_bytes: bytes, model: str, api_key: str) -> str:
             ],
         }],
     )
+    if model in _ANTHROPIC_FALLBACK_MODELS:
+        response = client.beta.messages.create(
+            **request, betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    else:
+        response = client.messages.create(**request)
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason == "refusal":
+        raise RuntimeError(f"{model} declined to transcribe this page (a safety filter) - "
+                           "retry it, or pick a different model for it.")
+    if stop_reason == "max_tokens":
+        raise _cut_off_error(model)
+    # Only the text blocks: the current models put a (usually empty)
+    # thinking block in front of the answer.
     return "".join(b.text for b in response.content if b.type == "text")
 
 
@@ -228,7 +282,10 @@ def _call_openai(png_bytes: bytes, model: str, api_key: str) -> str:
     client = OpenAI(api_key=api_key)
     response = client.chat.completions.create(
         model=model,
-        max_tokens=4096,
+        # max_completion_tokens, not max_tokens: OpenAI's reasoning models -
+        # every current one - reject max_tokens, and their reasoning counts
+        # against this budget. Older models accept it too.
+        max_completion_tokens=_MAX_OUTPUT_TOKENS,
         messages=[{
             "role": "user",
             "content": [
@@ -239,7 +296,22 @@ def _call_openai(png_bytes: bytes, model: str, api_key: str) -> str:
             ],
         }],
     )
-    return response.choices[0].message.content
+    choice = response.choices[0]
+    refusal = getattr(choice.message, "refusal", None)
+    if refusal:
+        raise RuntimeError(f"{model} declined to transcribe this page: {refusal}")
+    if getattr(choice, "finish_reason", None) == "length":
+        raise _cut_off_error(model)
+    return choice.message.content or ""
+
+
+def supports_logprobs(model: str | None) -> bool:
+    """Whether `model` can return per-token log-probabilities (see
+    extract_page_with_vision_logprobs). Only OpenAI's older non-reasoning
+    GPT-4o / GPT-4.1 family can - OpenAI shuts those down on 14 Jan 2027 -
+    while its reasoning models, every current one included, don't return
+    them, so asking would only fail."""
+    return (model or DEFAULT_MODEL_BY_PROVIDER["openai"]).lower().startswith(("gpt-4o", "gpt-4.1"))
 
 
 _CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai}
@@ -293,7 +365,8 @@ def _blocks_with_pixel_bboxes(parsed: dict, png_bytes: bytes) -> list[dict]:
 
 def extract_page_with_vision_logprobs(png_bytes: bytes, model: str = None,
                                        api_key: str = None) -> tuple[list[dict], str, list[tuple[str, float]]]:
-    """OpenAI (GPT-4o) only: same page-to-blocks extraction as
+    """OpenAI's GPT-4o / GPT-4.1 family only (see supports_logprobs - callers
+    check it first): same page-to-blocks extraction as
     extract_page_with_vision, but additionally requests per-token log-
     probabilities on the completion, for callers that want to flag spans
     the model was statistically unsure about - a signal orthogonal to (and
@@ -321,7 +394,7 @@ def extract_page_with_vision_logprobs(png_bytes: bytes, model: str = None,
     client = OpenAI(api_key=resolved_key)
     response = client.chat.completions.create(
         model=model,
-        max_tokens=4096,
+        max_completion_tokens=_MAX_OUTPUT_TOKENS,
         logprobs=True,
         messages=[{
             "role": "user",

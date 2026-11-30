@@ -20,29 +20,79 @@ function safeLocalStorage() {
 }
 const storage = safeLocalStorage();
 
+// [input, localStorage key, apiKeyProblem kind (see render.js)]
+const KEY_FIELDS = [
+  [anthropicKeyInput, LS_ANTHROPIC_KEY, "anthropic"],
+  [openaiKeyInput, LS_OPENAI_KEY, "openai"],
+  [azureSpeechKeyInput, LS_AZURE_SPEECH_KEY, "azure-key"],
+  [azureSpeechRegionInput, LS_AZURE_SPEECH_REGION, "azure-region"],
+];
+
+// Shows what's wrong with a field's value (if anything) right under it.
+// Returns the problem text, or "".
+function checkKeyField(input, kind) {
+  const problem = apiKeyProblem(kind, input.value);
+  document.getElementById(`${input.id.replace(/-input$/, "")}-hint`).textContent = problem;
+  input.setAttribute("aria-invalid", problem ? "true" : "false");
+  return problem;
+}
+
+// The header's "API keys" menu says at a glance how many keys are set and
+// whether one needs attention: a green dot once any key is set, red while a
+// field holds something that can't be a key. (The region isn't a key, so it
+// counts towards the problems but not the "set" total.)
+function updateKeySummary() {
+  const keyFields = KEY_FIELDS.filter(([, , kind]) => kind !== "azure-region");
+  const set = keyFields.filter(([input, , kind]) => input.value.trim() && !apiKeyProblem(kind, input.value)).length;
+  const problem = KEY_FIELDS.some(([input, , kind]) => apiKeyProblem(kind, input.value));
+  document.getElementById("key-summary").textContent = problem ? "check" : (set ? `${set} set` : "");
+  const dot = document.getElementById("key-summary-dot");
+  dot.classList.toggle("has-problem", problem);
+  dot.classList.toggle("is-set", !problem && set > 0);
+}
+
 function loadStoredKeys() {
   if (!storage) {
     keyStatus.textContent = "Browser storage unavailable — keys won't be remembered between visits.";
     return;
   }
-  anthropicKeyInput.value = storage.getItem(LS_ANTHROPIC_KEY) || "";
-  openaiKeyInput.value = storage.getItem(LS_OPENAI_KEY) || "";
-  azureSpeechKeyInput.value = storage.getItem(LS_AZURE_SPEECH_KEY) || "";
-  azureSpeechRegionInput.value = storage.getItem(LS_AZURE_SPEECH_REGION) || "";
+  for (const [input, storageKey, kind] of KEY_FIELDS) {
+    input.value = storage.getItem(storageKey) || "";
+    checkKeyField(input, kind);  // flags a bad value remembered before this check existed
+  }
 }
 loadStoredKeys();
+updateKeySummary();
 
-function persistKey(input, storageKey) {
+// Saved as typed, minus surrounding whitespace - except a value that plainly
+// isn't a key (pasted terminal output, the other provider's key), which is
+// flagged instead of remembered, so a refresh can't bring it back.
+for (const [input, storageKey, kind] of KEY_FIELDS) {
   input.addEventListener("input", () => {
+    const problem = checkKeyField(input, kind);
+    updateKeySummary();
     if (!storage) return;
-    if (input.value) storage.setItem(storageKey, input.value);
+    const value = input.value.trim();
+    if (value && !problem) storage.setItem(storageKey, value);
     else storage.removeItem(storageKey);
   });
 }
-persistKey(anthropicKeyInput, LS_ANTHROPIC_KEY);
-persistKey(openaiKeyInput, LS_OPENAI_KEY);
-persistKey(azureSpeechKeyInput, LS_AZURE_SPEECH_KEY);
-persistKey(azureSpeechRegionInput, LS_AZURE_SPEECH_REGION);
+
+// Drop-down menus (the API keys menu, each card's Export menu) are plain
+// <details>: they open without script, and this closes them on a click
+// elsewhere, on picking an item, or on Esc - the way a menu is expected to.
+document.addEventListener("click", (e) => {
+  for (const menu of document.querySelectorAll("details.menu[open], details.keys-menu[open]")) {
+    const pickedItem = e.target.closest && e.target.closest(".menu-items a, .menu-items button");
+    if (!menu.contains(e.target) || (pickedItem && menu.contains(pickedItem))) menu.removeAttribute("open");
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  for (const menu of document.querySelectorAll("details.menu[open], details.keys-menu[open]")) {
+    menu.removeAttribute("open");
+  }
+});
 
 document.getElementById("clear-keys-btn").addEventListener("click", () => {
   anthropicKeyInput.value = "";
@@ -55,6 +105,8 @@ document.getElementById("clear-keys-btn").addEventListener("click", () => {
     storage.removeItem(LS_AZURE_SPEECH_KEY);
     storage.removeItem(LS_AZURE_SPEECH_REGION);
   }
+  for (const [input, , kind] of KEY_FIELDS) checkKeyField(input, kind);
+  updateKeySummary();
   keyStatus.textContent = "Cleared.";
   setTimeout(() => { keyStatus.textContent = ""; }, 2000);
 });
@@ -76,66 +128,552 @@ function currentAzureKeys() {
 const tabButtons = document.querySelectorAll(".tab-btn");
 const tabSections = document.querySelectorAll(".tab");
 
+// The open tab lives in the address as a readable name (#search) and is
+// remembered, so a refresh - or a link someone shares - opens the same tab.
+const TAB_HASH = { upload: "store", search: "search", chat: "generate", qna: "qna" };
+const LS_TAB = "ajandb_tab";
+
 tabButtons.forEach((btn) => {
   btn.addEventListener("click", () => {
-    tabButtons.forEach((b) => b.classList.remove("active"));
+    tabButtons.forEach((b) => { b.classList.remove("active"); b.removeAttribute("aria-current"); });
     tabSections.forEach((s) => s.classList.remove("active"));
     btn.classList.add("active");
+    btn.setAttribute("aria-current", "page");
     document.getElementById(btn.dataset.tab).classList.add("active");
+    if (storage) storage.setItem(LS_TAB, btn.dataset.tab);
+    const hash = `#${TAB_HASH[btn.dataset.tab] || btn.dataset.tab}`;
+    if (typeof location !== "undefined" && location.hash !== hash && typeof history !== "undefined") {
+      history.replaceState(null, "", hash);
+    }
   });
 });
 
-const engineSelect = document.getElementById("engine-select");
+function showTab(tab) {
+  document.querySelector(`.tab-btn[data-tab="${tab}"]`).click();
+}
+
+// The tab a #hash names, or null.
+function tabFromHash(hash) {
+  return Object.keys(TAB_HASH).find((tab) => `#${TAB_HASH[tab]}` === hash || `#${tab}` === hash) || null;
+}
+
+// --- Toast: a short confirmation that fades by itself, for things that
+// happen without anything else on screen changing (copied, label added). ---
+let toastTimer = null;
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.classList.add("is-visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 2600);
+}
+
+// --- Job cards: one per background job (an upload, a generation, a QnA
+// transcription) - what it's doing, how far it's got and for how long, then
+// how it ended, with the raw log tucked under "Details". `prefix` names the
+// card's elements in index.html (upload-job, upload-job-title, ...). ---
+function makeJobView(prefix) {
+  const card = document.getElementById(`${prefix}-job`);
+  const titleEl = document.getElementById(`${prefix}-job-title`);
+  const metaEl = document.getElementById(`${prefix}-job-meta`);
+  const actionsEl = document.getElementById(`${prefix}-job-actions`);
+  const progressEl = document.getElementById(`${prefix}-job-progress`);
+  const bar = document.getElementById(`${prefix}-job-bar`);
+  let startedAt = 0;
+  let timer = null;
+  let detail = "";
+
+  const elapsedText = () => {
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+    return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  };
+  const renderMeta = () => { metaEl.textContent = [detail, elapsedText()].filter(Boolean).join(" · "); };
+  const stopTimer = () => { clearInterval(timer); timer = null; };
+  const setState = (state) => {
+    for (const s of ["is-running", "is-done", "is-error", "is-info"]) card.classList.remove(s);
+    card.classList.add(state);
+  };
+  const setActions = (actions) => {
+    actionsEl.innerHTML = "";
+    for (const action of actions || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = action.primary ? "btn-sm" : "ghost btn-sm";
+      btn.textContent = action.label;
+      btn.addEventListener("click", action.onClick);
+      actionsEl.appendChild(btn);
+    }
+  };
+
+  return {
+    // A new job: `title` says what's happening ("Converting scan.pdf").
+    start(title, startDetail = "Starting…") {
+      startedAt = Date.now();
+      detail = startDetail;
+      titleEl.textContent = title;
+      setState("is-running");
+      setActions([]);
+      progressEl.classList.remove("hidden");
+      progressEl.classList.add("is-indeterminate");
+      bar.style.width = "";
+      card.classList.remove("hidden");
+      renderMeta();
+      stopTimer();
+      timer = setInterval(renderMeta, 1000);
+    },
+    // Progress so far, from the job's log lines (page N of M), or `text`.
+    update(lines, text) {
+      const progress = logProgress(lines);
+      if (progress && progress.total) {
+        progressEl.classList.remove("is-indeterminate");
+        // The page named is the one being worked on, so it isn't done yet.
+        const done = progress.page - 1;
+        bar.style.width = `${Math.max(4, Math.round((done / progress.total) * 100))}%`;
+        detail = text || `Page ${progress.page} of ${progress.total}`;
+        // Once a couple of pages have gone through, how long the rest should take.
+        const seconds = (Date.now() - startedAt) / 1000;
+        if (!text && done >= 2 && seconds > 10) {
+          const left = (seconds / done) * (progress.total - done);
+          detail += left < 60 ? " · under a minute left" : ` · about ${Math.round(left / 60)} min left`;
+        }
+      } else if (text) {
+        detail = text;
+      }
+      renderMeta();
+    },
+    // How it ended - `state` "done", "error" or "info" (stopped, nothing
+    // wrong) - what to say, and what to do next.
+    finish({ state = "done", title, meta = "", actions = [] } = {}) {
+      stopTimer();
+      setState({ error: "is-error", info: "is-info" }[state] || "is-done");
+      if (title) titleEl.textContent = title;
+      metaEl.textContent = meta;
+      progressEl.classList.add("hidden");
+      setActions(actions);
+      card.classList.remove("hidden");
+    },
+    hide() {
+      stopTimer();
+      card.classList.add("hidden");
+    },
+    // How long the current (or last) job took, e.g. "14 s".
+    elapsed: elapsedText,
+  };
+}
+
+// The two ways to read a scanned page, as choice cards (radio buttons).
+const engineClassicalRadio = document.getElementById("engine-classical");
+const engineVisionRadio = document.getElementById("engine-vision");
+function currentEngine() {
+  return engineVisionRadio.checked ? "vision" : "classical";
+}
 const uploadProviderSelect = document.getElementById("upload-provider-select");
+const uploadModelSelect = document.getElementById("upload-model-select");
+const uploadModelCustom = document.getElementById("upload-model-custom");
+const uploadModelHint = document.getElementById("upload-model-hint");
 const uploadDpiInput = document.getElementById("upload-dpi-input");
-engineSelect.addEventListener("change", () => {
-  uploadProviderSelect.disabled = engineSelect.value !== "vision";
-  uploadDpiInput.disabled = engineSelect.value !== "vision";
+const visionSettings = document.getElementById("vision-settings");
+
+// --- Model picker: which model the vision engine sends each page to. The
+// list comes from the backend's one catalog (GET /api/models) so the
+// defaults here can never drift from what the server would use; "Custom"
+// lets a model id that isn't listed yet be typed in. The last choice per
+// provider is remembered in this browser. ---
+const LS_MODEL_PREFIX = "ajandb_model_";
+const CUSTOM_MODEL = "__custom__";
+let modelCatalog = { providers: [], models: {}, defaults: {}, retiring: [] };
+// Set when a remembered choice was dropped because its provider is shutting
+// it down - shown under the picker until another model is picked.
+let modelNotice = "";
+
+// Same rule as models.is_retiring(): a family covers its dated/sized
+// variants ("gpt-4o" -> "gpt-4o-mini") but not another version.
+function isRetiringModel(id) {
+  const model = (id || "").trim().toLowerCase();
+  return (modelCatalog.retiring || []).some((family) => model === family || model.startsWith(`${family}-`));
+}
+
+// The vision model's settings only show (and only count) when it's chosen.
+function syncUploadEngineControls() {
+  const vision = currentEngine() === "vision";
+  uploadProviderSelect.disabled = !vision;
+  uploadModelSelect.disabled = !vision;
+  uploadModelCustom.disabled = !vision;
+  uploadDpiInput.disabled = !vision;
+  visionSettings.classList.toggle("is-off", !vision);
+  renderModelHint();
+  syncUploadForm();
+}
+
+// One line under the picker saying when to pick the chosen model (from the
+// catalog's `description`). Empty while the picker is hidden.
+function renderModelHint() {
+  if (currentEngine() !== "vision") {
+    uploadModelHint.textContent = "";
+    return;
+  }
+  if (uploadModelSelect.value === CUSTOM_MODEL) {
+    const typed = currentModelId();
+    uploadModelHint.textContent = isRetiringModel(typed)
+      ? `${typed} is being shut down by its provider - pick a current model from the list.`
+      : "Any model id the provider's API accepts - it's passed through unchanged.";
+    return;
+  }
+  const entries = modelCatalog.models[uploadProviderSelect.value] || [];
+  const entry = entries.find((e) => e.id === uploadModelSelect.value);
+  if (!entry || !entry.description) {
+    uploadModelHint.textContent = modelNotice;
+    return;
+  }
+  // The list's age stays visible, so a stale list is noticed (it once
+  // offered GPT-4o after OpenAI had scheduled its shutdown).
+  const checked = catalogCheckedLabel();
+  uploadModelHint.textContent = (modelNotice ? `${modelNotice} ` : "") + entry.description +
+    (checked ? ` (prices per million tokens in / out; model list checked ${checked})` : "");
+}
+
+// "28 Nov 2026" from the catalog's "2026-11-28", read as a local date (a bare
+// ISO date would be parsed as UTC midnight and can show the day before).
+function catalogCheckedLabel() {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(modelCatalog.checked || "");
+  if (!match) return "";
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+// Rebuilds a provider list (the Data Store form's, or the review's "Verify
+// with second model" one) from the catalog, keeping the current choice, so
+// the HTML's own options can never disagree with the backend's.
+function renderProviderOptions(select = uploadProviderSelect) {
+  const providers = modelCatalog.providers || [];
+  if (!providers.length) return;
+  const current = select.value;
+  select.innerHTML = "";
+  for (const provider of providers) {
+    const option = document.createElement("option");
+    option.value = provider.id;
+    option.textContent = provider.label;
+    select.appendChild(option);
+  }
+  select.value = providers.some((p) => p.id === current) ? current : providers[0].id;
+}
+
+// Fills a model <select> with one provider's catalog entries, plus "Custom
+// model id…" for one that isn't listed yet.
+function fillModelOptions(select, entries) {
+  select.innerHTML = "";
+  for (const entry of entries) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = entry.label;
+    select.appendChild(option);
+  }
+  const custom = document.createElement("option");
+  custom.value = CUSTOM_MODEL;
+  custom.textContent = "Custom model id…";
+  select.appendChild(custom);
+}
+
+// A model's short name ("Claude Sonnet 5.5" for the entry labelled "Claude
+// Sonnet 5.5 (faster)"), or the id itself if the catalog doesn't list it.
+function modelDisplayName(provider, id) {
+  const entry = (modelCatalog.models[provider] || []).find((e) => e.id === id);
+  return entry ? entry.label.replace(/\s*\([^)]*\)\s*$/, "") : id;
+}
+
+function renderModelOptions() {
+  const provider = uploadProviderSelect.value || (modelCatalog.providers[0] || {}).id || "anthropic";
+  const entries = modelCatalog.models[provider] || [];
+  let remembered = storage ? storage.getItem(LS_MODEL_PREFIX + provider) : null;
+  if (remembered && isRetiringModel(remembered)) {
+    // e.g. "gpt-4o" saved before the list moved on - don't keep using a
+    // model its provider is shutting down without saying so.
+    storage.removeItem(LS_MODEL_PREFIX + provider);
+    modelNotice = `Your saved model ${remembered} is being shut down by its provider, so the ` +
+      "recommended model is selected instead.";
+    remembered = null;
+  }
+  fillModelOptions(uploadModelSelect, entries);
+  if (remembered && entries.some((e) => e.id === remembered)) {
+    uploadModelSelect.value = remembered;
+  } else if (remembered) {
+    uploadModelSelect.value = CUSTOM_MODEL;
+    uploadModelCustom.value = remembered;
+  } else {
+    uploadModelSelect.value = modelCatalog.defaults[provider] || (entries[0] && entries[0].id) || CUSTOM_MODEL;
+  }
+  uploadModelCustom.classList.toggle("hidden", uploadModelSelect.value !== CUSTOM_MODEL);
+  renderModelHint();
+}
+
+// The model id to send with an upload/review, or "" for the server default.
+function currentModelId() {
+  const chosen = uploadModelSelect.value === CUSTOM_MODEL ? uploadModelCustom.value : uploadModelSelect.value;
+  return (chosen || "").trim();
+}
+
+function rememberModelChoice() {
+  if (!storage) return;
+  const key = LS_MODEL_PREFIX + (uploadProviderSelect.value || "anthropic");
+  const id = currentModelId();
+  if (id) storage.setItem(key, id);
+  else storage.removeItem(key);
+}
+
+async function loadModelCatalog() {
+  try {
+    const res = await fetch("/api/models");
+    if (res.ok) modelCatalog = await res.json();
+  } catch {
+    // Offline or an old backend: the picker just offers "Custom".
+  }
+  renderProviderOptions();
+  renderModelOptions();
+  applyOfferedEngines(modelCatalog.engines);  // also re-syncs the form (the footer names the model)
+  // (Defined with the review and Data Generation code below; this runs
+  // after the fetch, by when the whole script has loaded.)
+  renderProviderOptions(verifyProviderSelect);
+  renderVerifyModelOptions();
+  renderProviderOptions(chatProviderSelect);
+  renderChatModelOptions();
+}
+
+// The engines this server offers (its AJANDB_ENGINES setting): a deployment
+// that reads every scan with a vision model hides Classical OCR altogether.
+// Otherwise the engine picked last in this browser is picked again.
+const LS_ENGINE = "ajandb_engine";
+
+function applyOfferedEngines(engines) {
+  const offered = Array.isArray(engines) && engines.length ? engines : ["classical", "vision"];
+  document.getElementById("engine-classical-card").classList.toggle("hidden", !offered.includes("classical"));
+  document.getElementById("engine-vision-card").classList.toggle("hidden", !offered.includes("vision"));
+  const remembered = storage ? storage.getItem(LS_ENGINE) : null;
+  const pick = offered.includes(remembered) ? remembered : offered[0];
+  engineClassicalRadio.checked = pick === "classical";
+  engineVisionRadio.checked = pick === "vision";
+  syncUploadEngineControls();
+}
+
+for (const radio of [engineClassicalRadio, engineVisionRadio]) {
+  radio.addEventListener("change", () => {
+    if (storage) storage.setItem(LS_ENGINE, currentEngine());
+    syncUploadEngineControls();
+  });
+}
+uploadProviderSelect.addEventListener("change", () => {
+  renderModelOptions();
+  syncUploadForm();
+});
+uploadModelSelect.addEventListener("change", () => {
+  uploadModelCustom.classList.toggle("hidden", uploadModelSelect.value !== CUSTOM_MODEL);
+  if (uploadModelSelect.value === CUSTOM_MODEL) uploadModelCustom.focus();
+  modelNotice = "";  // a deliberate choice replaces the "switched you over" note
+  rememberModelChoice();
+  renderModelHint();
+  syncUploadForm();
+});
+uploadModelCustom.addEventListener("input", () => {
+  rememberModelChoice();
+  renderModelHint();
+  syncUploadForm();
 });
 
 const reviewModeCheckbox = document.getElementById("review-mode-checkbox");
 const autoValidateCheckbox = document.getElementById("auto-validate-checkbox");
 const ensembleVerifyCheckbox = document.getElementById("ensemble-verify-checkbox");
 const enableReadAloudCheckbox = document.getElementById("enable-read-aloud-checkbox");
+const reviewSuboptions = document.getElementById("review-suboptions");
+const fileInput = document.getElementById("file-input");
+const uploadBtn = document.getElementById("upload-btn");
+const categoryInput = document.getElementById("category-input");
+const uploadJob = makeJobView("upload");
+// True while a review session holds the form (see setReviewControlsEnabled).
+let uploadFormLocked = false;
 
 // Second-model validation, ensemble verification, and Read aloud only mean
-// anything inside a review session, so they stay disabled (and visually
-// inert) until review mode itself is turned on. Second-model validation and
+// anything inside a review session, so they only appear (and only count)
+// once review mode itself is turned on. Second-model validation and
 // ensemble verification are independent opt-ins - either, both, or neither
 // can be on at once.
+function syncReviewSuboptions() {
+  const on = reviewModeCheckbox.checked && !reviewModeCheckbox.disabled;
+  autoValidateCheckbox.disabled = !on;
+  ensembleVerifyCheckbox.disabled = !on;
+  enableReadAloudCheckbox.disabled = !on;
+  reviewSuboptions.classList.toggle("hidden", !on);
+}
 reviewModeCheckbox.addEventListener("change", () => {
-  autoValidateCheckbox.disabled = !reviewModeCheckbox.checked;
-  ensembleVerifyCheckbox.disabled = !reviewModeCheckbox.checked;
-  enableReadAloudCheckbox.disabled = !reviewModeCheckbox.checked;
+  syncReviewSuboptions();
+  syncUploadForm();
 });
 
-document.getElementById("upload-btn").addEventListener("click", async () => {
-  const input = document.getElementById("file-input");
-  const status = document.getElementById("upload-status");
-  const chunksEl = document.getElementById("upload-chunks");
-  const categoryInput = document.getElementById("category-input");
-
-  if (!input.files.length) {
-    status.textContent = "Choose a file first.";
-    return;
+// --- Choosing a file: a drop zone that shows what's chosen. Used by the
+// Data Store form and the QnA upload; `accept` lists the extensions taken. ---
+function setupDropzone({ zone, input, badge, nameEl, metaEl, clearBtn, errorEl, accept, describe, onChange }) {
+  const show = () => {
+    const file = input.files && input.files[0];
+    zone.classList.toggle("has-file", Boolean(file));
+    if (file) {
+      const kind = fileKind(file.name);
+      badge.textContent = kind.ext.toUpperCase() || "FILE";
+      badge.className = `file-badge file-badge-${kind.ext || "file"}`;
+      nameEl.textContent = file.name;
+      metaEl.textContent = describe(file);
+    }
+    onChange(file || null);
+  };
+  const setError = (message) => {
+    errorEl.textContent = message;
+    errorEl.classList.toggle("hidden", !message);
+    zone.classList.toggle("is-error", Boolean(message));
+  };
+  const accepts = (file) => accept.includes(fileKind(file.name).ext);
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (file && !accepts(file)) {
+      setError(`${file.name} can't be added here - choose a ${acceptText(accept)} file.`);
+      input.value = "";
+    } else {
+      setError("");
+    }
+    show();
+  });
+  clearBtn.addEventListener("click", (e) => {
+    e.preventDefault();  // a button inside the label: don't also open the file picker
+    input.value = "";
+    setError("");
+    show();
+  });
+  for (const type of ["dragenter", "dragover"]) {
+    zone.addEventListener(type, (e) => {
+      e.preventDefault();
+      zone.classList.add("is-dragover");
+    });
   }
-
-  if (reviewModeCheckbox.checked) {
-    const file = input.files[0];
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      status.textContent = "Review mode only supports PDF files.";
+  zone.addEventListener("dragleave", (e) => {
+    if (!zone.contains(e.relatedTarget)) zone.classList.remove("is-dragover");
+  });
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    zone.classList.remove("is-dragover");
+    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    if (!files.length) return;
+    const file = files.find(accepts);
+    if (!file) {
+      setError(`${files[0].name} can't be added here - choose a ${acceptText(accept)} file.`);
       return;
     }
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    setError(files.length > 1 ? `One file at a time - added ${file.name}.` : "");
+    show();
+  });
+  return { setError, refresh: show };
+}
+
+function acceptText(exts) {
+  const labels = [...new Set(exts.map((ext) => FILE_KINDS[ext].label))];
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}` : labels[0];
+}
+
+// A file dropped anywhere else would make the browser open it in place of
+// the app - and lose a review in progress. Only the drop zones take drops.
+window.addEventListener("dragover", (e) => {
+  if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files")) e.preventDefault();
+});
+window.addEventListener("drop", (e) => {
+  if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files")) e.preventDefault();
+});
+
+const uploadDropzone = setupDropzone({
+  zone: document.getElementById("file-dropzone"),
+  input: fileInput,
+  badge: document.getElementById("file-chosen-badge"),
+  nameEl: document.getElementById("file-chosen-name"),
+  metaEl: document.getElementById("file-chosen-meta"),
+  clearBtn: document.getElementById("file-clear-btn"),
+  errorEl: document.getElementById("file-error"),
+  accept: Object.keys(FILE_KINDS),
+  describe: (file) => `${formatBytes(file.size)} · ` +
+    (fileKind(file.name).scanned ? "its pages are read as set below" : "stored as it is - nothing to read"),
+  onChange: () => syncUploadForm(),
+});
+
+function chosenUploadFile() {
+  return (fileInput.files && fileInput.files[0]) || null;
+}
+
+// The form follows the file: a Word, text or Markdown file has no pages to
+// read or review, so those sections step aside and say why; the footer says
+// what the button will do; the button says it too.
+function syncUploadForm() {
+  const file = chosenUploadFile();
+  const kind = file ? fileKind(file.name) : null;
+  const scanned = !kind || kind.scanned;  // nothing chosen yet: show every option
+  document.getElementById("engine-choices").classList.toggle("hidden", !scanned);
+  visionSettings.classList.toggle("hidden", !scanned);
+  const scanNote = document.getElementById("scan-section-note");
+  scanNote.textContent = scanned ? "" : `${kind.label} files are stored as they are - there are no scanned pages to read.`;
+  scanNote.classList.toggle("hidden", scanned);
+
+  if (!uploadFormLocked) reviewModeCheckbox.disabled = !scanned;
+  document.getElementById("review-mode-help").textContent = scanned
+    ? "See each scanned page beside its text, correct it, then approve it."
+    : "Only for PDFs - this file is saved straight away.";
+  syncReviewSuboptions();
+
+  const reviewing = scanned && reviewModeCheckbox.checked;
+  uploadBtn.textContent = reviewing ? "Start review" : (kind && !kind.scanned ? "Add to library" : "Upload & convert");
+  let hint;
+  if (!file) {
+    hint = "Choose a file to begin.";
+  } else if (!scanned) {
+    hint = "Saved as it is - ready to search straight away.";
+  } else if (currentEngine() === "vision") {
+    const provider = uploadProviderSelect.value;
+    hint = `Each page goes to ${modelDisplayName(provider, currentModelId()) || "the provider's default model"}, ` +
+      "with your key from API keys (top right) or the server's own.";
+  } else {
+    hint = "Pages are read on this computer - free.";
+  }
+  if (file && reviewing) hint += " You'll check each page before it's saved.";
+  document.getElementById("upload-footer-hint").textContent = hint;
+}
+
+// The categories already in the library, offered as you type one.
+function renderCategoryOptions(books) {
+  const categories = [...new Set((books || []).map((b) => (b.category || "").trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, ["th", "en"], { sensitivity: "base" }));
+  const list = document.getElementById("category-options");
+  list.innerHTML = categories.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
+}
+
+syncUploadEngineControls();
+loadModelCatalog();
+
+uploadBtn.addEventListener("click", async () => {
+  const chunksEl = document.getElementById("upload-chunks");
+  const file = chosenUploadFile();
+
+  if (!file) {
+    uploadDropzone.setError("Choose a file first - click the box above, or drag a file onto it.");
+    return;
+  }
+  const kind = fileKind(file.name);
+
+  if (reviewModeCheckbox.checked && kind.scanned) {
     await startReview(file);
     return;
   }
 
-  const engine = engineSelect.value;
+  const engine = currentEngine();
   const formData = new FormData();
-  formData.append("file", input.files[0]);
+  formData.append("file", file);
   formData.append("engine", engine);
   if (engine === "vision") {
     formData.append("provider", uploadProviderSelect.value);
+    if (currentModelId()) formData.append("model", currentModelId());
     formData.append("dpi", uploadDpiInput.value);
   }
   if (categoryInput.value.trim()) formData.append("category", categoryInput.value.trim());
@@ -145,9 +683,10 @@ document.getElementById("upload-btn").addEventListener("click", async () => {
 
   chunksEl.innerHTML = "";
   renderConsole([]);
-  const uploadBtn = document.getElementById("upload-btn");
+  document.getElementById("upload-status").textContent = "";
   uploadBtn.disabled = true;
-  const startedAt = Date.now();
+  uploadJob.start(kind.scanned ? `Converting ${file.name}` : `Adding ${file.name}`,
+    kind.scanned && engine === "vision" ? "Sending the pages to the model…" : "Starting…");
 
   try {
     const res = await fetch("/api/upload", { method: "POST", body: formData });
@@ -159,123 +698,86 @@ document.getElementById("upload-btn").addEventListener("click", async () => {
     // waiting on one long-lived request, which tunnels/proxies tend to cut
     // off after a few minutes. Each poll also carries the log lines
     // accumulated so far (page 1 converting, page 2 converting, ... saved),
-    // so the console below fills in live instead of only showing a result
-    // at the very end.
+    // which drive the progress bar, with the raw log under "Details".
     while (true) {
-      const elapsed = Math.round((Date.now() - startedAt) / 1000);
-      status.textContent = engine === "vision"
-        ? `Converting via vision-LLM… (${elapsed}s elapsed, one API call per scanned page)`
-        : `Converting… (${elapsed}s elapsed)`;
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 1500));
 
       const pollRes = await fetch(`/api/upload/${data.job_id}`);
       const pollData = await pollRes.json();
       if (!pollRes.ok) throw new Error(pollData.detail || "Conversion failed");
       renderConsole(pollData.log);
+      uploadJob.update(pollData.log);
       if (pollData.status === "processing") continue;
 
+      const pages = pollData.chunks.length;
       const flagged = pollData.chunks.filter((c) => c.needs_review).length;
-      status.textContent = `Saved "${escapeHtml(pollData.source_filename)}" as ${pollData.chunks.length} chunk(s), ` +
-        `category "${escapeHtml(pollData.category)}"` +
-        (flagged ? ` — ${flagged} chunk(s) flagged for review.` : ".");
+      uploadJob.finish({
+        title: `Saved ${pollData.source_filename}`,
+        meta: [plural(pages, "page"), pollData.category,
+          flagged ? `${plural(flagged, "page")} to check` : ""].filter(Boolean).join(" · "),
+        actions: [
+          { label: "Show in library", primary: true, onClick: () => showBookInLibrary(pollData.source_filename) },
+          { label: "Add another file", onClick: resetUploadForm },
+        ],
+      });
       categoryInput.value = pollData.category;
       renderChunks(chunksEl, pollData.chunks);
       loadBooks();
       break;
     }
   } catch (err) {
-    status.textContent = `Error: ${err.message}`;
+    uploadJob.finish({ state: "error", title: `Couldn't add ${file.name}`, meta: err.message });
   } finally {
     uploadBtn.disabled = false;
   }
 });
 
+// Back to an empty form for the next file, keeping the chosen settings.
+function resetUploadForm() {
+  fileInput.value = "";
+  uploadDropzone.setError("");
+  uploadDropzone.refresh();
+  uploadJob.hide();
+  renderConsole([]);
+  document.getElementById("upload-chunks").innerHTML = "";
+  document.getElementById("upload-status").textContent = "";
+  document.getElementById("upload-form-card").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// The raw log of a job, under its card's "Details" (or on its own, where an
+// element has no such wrapper).
 function renderConsole(lines, elId = "upload-console") {
   const el = document.getElementById(elId);
+  const box = (el.closest && el.closest("details")) || el;
   if (!lines || !lines.length) {
-    el.classList.add("hidden");
+    box.classList.add("hidden");
     el.textContent = "";
     return;
   }
-  el.classList.remove("hidden");
+  box.classList.remove("hidden");
   el.textContent = lines.join("\n");
   el.scrollTop = el.scrollHeight;
 }
 
-// Renders `text` as HTML with every occurrence of any snippet in `groups`
-// wrapped in <mark> - shared between the read-only chunk-card preview below
-// and the review-mode editable-textarea overlay further down. `groups` is
-// an array of {snippets, className} so more than one kind of highlight (a
-// Thai spelling flag, a "currently being read aloud" segment) can render
-// at once with different colours. Longest snippets are matched first so
-// one snippet that happens to contain a shorter one doesn't get split into
-// a smaller, misleading highlight. (Confidence/multi-signal flags used to
-// be a group here too - dropped because highlighting large or near-whole-
-// page spans wasn't a useful "look here" signal; the confidence % and
-// "Needs review" badge above the editor still surface that a page needs
-// scrutiny, without carpeting the text in colour.)
-function renderHighlightedMarkdown(text, groups) {
-  const classByText = new Map();
-  (groups || []).forEach((g) => {
-    (g.snippets || []).filter(Boolean).forEach((s) => {
-      if (!classByText.has(s)) classByText.set(s, g.className || "");
-    });
-  });
-  if (!classByText.size) return escapeHtml(text);
-
-  const escapedForRegex = Array.from(classByText.keys())
-    .sort((a, b) => b.length - a.length)
-    .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const re = new RegExp(escapedForRegex.join("|"), "g");
-  let html = "";
-  let lastIndex = 0;
-  let match;
-  while ((match = re.exec(text)) !== null) {
-    html += escapeHtml(text.slice(lastIndex, match.index));
-    const cls = classByText.get(match[0]) || "";
-    html += `<mark${cls ? ` class="${cls}"` : ""}>${escapeHtml(match[0])}</mark>`;
-    lastIndex = match.index + match[0].length;
-  }
-  html += escapeHtml(text.slice(lastIndex));
-  return html;
-}
-
-// Same as renderHighlightedMarkdown, but also renders embedded
-// ![alt](/images/<hash>.jpg) links (see convert.py) as an actual <img>
-// instead of raw markdown text - only safe for read-only display, since it
-// changes the rendered layout and would break the review-mode overlay's
-// need to mirror the textarea's text exactly (see updateReviewHighlight).
-// Also matches the old inline base64 data URI format, in case the database
-// still has rows saved before that changed.
-const EMBEDDED_IMAGE_LINK_RE = /!\[([^\]]*)\]\((\/images\/[^)]+|data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+)\)/g;
-
-function renderMarkdownWithImages(text, groups) {
-  const re = new RegExp(EMBEDDED_IMAGE_LINK_RE);
-  let html = "";
-  let lastIndex = 0;
-  let match;
-  while ((match = re.exec(text)) !== null) {
-    html += renderHighlightedMarkdown(text.slice(lastIndex, match.index), groups);
-    html += `<img class="embedded-page-image" alt="${escapeHtml(match[1])}" src="${match[2]}">`;
-    lastIndex = match.index + match[0].length;
-  }
-  html += renderHighlightedMarkdown(text.slice(lastIndex), groups);
-  return html;
-}
+// escapeHtml, renderHighlightedMarkdown, renderMarkdownWithImages and
+// renderLabelChips live in render.js (loaded first by index.html) so they
+// can be unit-tested without a browser.
 
 function renderChunks(container, chunks) {
   container.innerHTML = "";
   chunks.forEach((chunk) => {
     const card = document.createElement("div");
     card.className = "chunk-card" + (chunk.needs_review ? " needs-review" : "");
-    const confidenceText = chunk.confidence === null || chunk.confidence === undefined
-      ? "n/a" : `${chunk.confidence}%`;
-    const body = renderMarkdownWithImages(chunk.markdown, []);
+    const confidence = confidenceText(chunk.confidence);
+    // Weak spans tinted in the preview too, so a bulk (non-review) upload's
+    // result cards show *where* a page is doubtful, not just its average.
+    const body = renderMarkdownWithImages(chunk.markdown, confidenceGroups(chunk.confidence_spans));
     card.innerHTML =
       `<div class="chunk-meta">` +
-      `<span>Page ${chunk.page_number}</span>` +
-      `<span>Confidence: ${confidenceText}</span>` +
-      `<span class="badge chunk-needs-review-badge${chunk.needs_review ? "" : " hidden"}">Needs review</span>` +
+      `<span class="chunk-page">Page ${escapeHtml(chunk.page_number)}</span>` +
+      (confidence ? `<span>${confidence}</span>` : "") +
+      renderConfidenceBadges(chunk.markdown, chunk.confidence_spans) +
+      `<span class="badge badge-warn chunk-needs-review-badge${chunk.needs_review ? "" : " hidden"}">Needs review</span>` +
       `<button class="ghost edit-chunk-btn" type="button">Edit</button>` +
       `</div>` +
       `<pre class="markdown-preview chunk-markdown-view">${body}</pre>` +
@@ -356,6 +858,7 @@ function wireChunkEditControls(card, chunk) {
       card.classList.toggle("needs-review", chunk.needs_review);
       needsReviewBadge.classList.toggle("hidden", !chunk.needs_review);
       closeEditor();
+      showToast(`Page ${chunk.page_number} saved`);
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
       saveBtn.disabled = false;
@@ -372,6 +875,11 @@ const reviewImage = document.getElementById("review-image");
 const reviewImageStage = document.getElementById("review-image-stage");
 const reviewMarkdown = document.getElementById("review-markdown");
 const reviewMarkdownHighlight = document.getElementById("review-markdown-highlight");
+const reviewMarkdownConfidence = document.getElementById("review-markdown-confidence");
+const reviewNextUncertainBtn = document.getElementById("review-next-uncertain-btn");
+const reviewImageViewport = document.getElementById("review-image-viewport");
+const reviewScanBoxes = document.getElementById("review-scan-boxes");
+const reviewNeedsReviewCheckbox = document.getElementById("review-needs-review-checkbox");
 const spellcheckMenu = document.getElementById("spellcheck-menu");
 const reviewApproveBtn = document.getElementById("review-approve-btn");
 const reviewSkipBtn = document.getElementById("review-skip-btn");
@@ -398,6 +906,553 @@ let reviewSessionId = null;
 let reviewTotalPages = 0;
 let reviewTypos = [];
 let reviewEnsembleSpans = [];
+let reviewConfidenceSpans = [];  // [{text, confidence}] for the page shown - see confidenceGroups
+
+const CONFIDENCE_LEVEL_LABEL = {
+  unread: "couldn't be read - type it in from the scan",
+  low: `below ${CONFIDENCE_LOW_BELOW}% sure`,
+  mid: `${CONFIDENCE_LOW_BELOW}–${CONFIDENCE_MID_BELOW - 1}% sure`,
+};
+
+// "N parts unreadable / below 60% / 60-84%" badges for the weak spans found
+// in `text`, or "".
+function renderConfidenceBadges(text, spans) {
+  const counts = confidenceCounts(text, spans);
+  return (counts.unread ? ` <span class="badge badge-confidence-unread">${plural(counts.unread, "part")} unreadable - image kept</span>` : "") +
+    (counts.low ? ` <span class="badge badge-confidence-low">${plural(counts.low, "part")} ${CONFIDENCE_LEVEL_LABEL.low}</span>` : "") +
+    (counts.mid ? ` <span class="badge badge-confidence-mid">${plural(counts.mid, "part")} ${CONFIDENCE_LEVEL_LABEL.mid}</span>` : "");
+}
+
+// "94% confidence", or "" when the engine gave none (text files, Word).
+function confidenceText(confidence) {
+  return confidence === null || confidence === undefined || confidence === "" ? ""
+    : `${Math.round(Number(confidence))}% confidence`;
+}
+
+// --- Doubtful parts: step through them and settle each one ---
+// The navigator in the action bar walks the page's doubtful parts one at a
+// time (◀ / Next part ▶, Alt+P / Alt+N). Each is settled by correcting it,
+// by typing in an unreadable region ("✎ Type it in…"), or by confirming it's
+// right ("✓ Looks right", Alt+Y). A settled part loses its tint, its outline
+// on the scan and its badge count, so the page visibly clears as the review
+// goes. When none is left, "Still needs review" is unticked - unless the
+// reviewer set it by hand, or two models disagreed somewhere on the page.
+const reviewPrevUncertainBtn = document.getElementById("review-prev-uncertain-btn");
+const reviewLooksRightBtn = document.getElementById("review-looks-right-btn");
+const reviewTypeItBtn = document.getElementById("review-type-it-btn");
+const reviewPartLabel = document.getElementById("review-part-label");
+
+let reviewDismissed = new Set();      // partKey()s confirmed with "Looks right" on this page
+let reviewHadParts = false;           // whether this page started with any doubtful part
+let reviewNeedsReviewTouched = false; // the reviewer set "Still needs review" by hand on this page
+let reviewAutoUnticked = false;       // the navigator (not the reviewer) unticked it on this page
+let reviewPageInfo = { confidenceText: "n/a", agreementPct: null };
+
+// The navigator's short labels - the buttons beside it say what to do.
+const PART_NAV_LABEL = {
+  unread: "couldn't be read", low: CONFIDENCE_LEVEL_LABEL.low, mid: CONFIDENCE_LEVEL_LABEL.mid,
+};
+
+function partKey(level, text) {
+  return `${level}\u0001${text}`;
+}
+
+// The page's doubtful spans that haven't been confirmed. (An edited-away
+// span needs no bookkeeping: it simply stops matching the text.)
+function activeConfidenceSpans() {
+  return reviewConfidenceSpans.filter(
+    (s) => !reviewDismissed.has(partKey(spanLevel(s), String((s && s.text) || ""))));
+}
+
+// The doubtful parts still to settle, in reading order (see confidenceRanges).
+function remainingParts() {
+  return confidenceRanges(reviewMarkdown.value, activeConfidenceSpans());
+}
+
+// The part the editor's cursor or selection is inside - what "Looks right"
+// and "Type it in…" act on, so clicking into a tinted part is enough - or -1.
+function currentPartIndex(parts) {
+  const start = reviewMarkdown.selectionStart, end = reviewMarkdown.selectionEnd;
+  // A bare cursor counts only strictly inside: one on a part's edge - like
+  // a new page's cursor at the very start of a page that opens with a
+  // doubtful line - hasn't picked that part.
+  if (start === end) return parts.findIndex((p) => p.start < start && start < p.end);
+  return parts.findIndex((p) => p.start <= start && end <= p.end);
+}
+
+function hasEnsembleDisagreement() {
+  return reviewEnsembleSpans.some((s) => s.agreement === "none");
+}
+
+// The badges above the panes count only the parts still to settle, and
+// "Needs review" shows what will be saved: the tick-box, which starts from
+// the engine's verdict.
+function renderReviewBadges() {
+  reviewBadges.innerHTML =
+    `Confidence: ${escapeHtml(reviewPageInfo.confidenceText)}` +
+    renderConfidenceBadges(reviewMarkdown.value, activeConfidenceSpans()) +
+    (reviewNeedsReviewCheckbox.checked ? ` <span class="badge badge-warn">Needs review</span>` : "") +
+    (reviewPageInfo.agreementPct !== null && reviewPageInfo.agreementPct !== undefined
+      ? ` <span class="badge badge-resumable">Ensemble agreement: ${escapeHtml(reviewPageInfo.agreementPct)}%</span>`
+      : "");
+}
+
+// Brings the tint layer, the navigator's label and its buttons up to date
+// with the text and the editor's cursor.
+function updatePartNavigator() {
+  const parts = remainingParts();
+  const current = currentPartIndex(parts);
+  const part = current >= 0 ? parts[current] : null;
+  // The weak parts' tint lives on its own layer under the text (see
+  // index.html), so a typo inside a low-confidence line keeps its underline.
+  // Drawn from the list being stepped through, with the current part ringed
+  // in its own colour - like its pulsing outline on the scan.
+  reviewMarkdownConfidence.innerHTML = renderConfidenceLayer(reviewMarkdown.value, parts, current) + "\n";
+  reviewMarkdownConfidence.scrollTop = reviewMarkdown.scrollTop;
+  reviewPrevUncertainBtn.disabled = !parts.length;
+  reviewNextUncertainBtn.disabled = !parts.length;
+  reviewLooksRightBtn.disabled = !part;
+  reviewTypeItBtn.classList.toggle("hidden", !(part && part.level === "unread"));
+  reviewPartLabel.classList.toggle("is-done", !parts.length && reviewHadParts);
+  syncNeedsReviewTick(parts);
+  renderReviewBadges();  // after the tick-box may have changed
+  if (!parts.length) {
+    reviewPartLabel.textContent = !reviewHadParts ? "Nothing doubtful on this page"
+      : `✓ All doubtful parts checked${reviewAutoUnticked ? " - “Still needs review” unticked" : ""}`;
+  } else if (part) {
+    reviewPartLabel.textContent = `Part ${current + 1} of ${parts.length} · ${PART_NAV_LABEL[part.level]}`;
+  } else {
+    reviewPartLabel.textContent = `${parts.length} doubtful part${parts.length === 1 ? "" : "s"} to check`;
+  }
+}
+
+// "Still needs review" follows the doubtful parts until the reviewer sets it
+// by hand: unticked once every part is settled (unless two models disagreed
+// somewhere on the page), and ticked again if one comes back - an undo, say.
+function syncNeedsReviewTick(parts) {
+  if (reviewNeedsReviewTouched || !reviewHadParts) return;
+  if (!parts.length && reviewNeedsReviewCheckbox.checked && !hasEnsembleDisagreement()) {
+    reviewNeedsReviewCheckbox.checked = false;
+    reviewAutoUnticked = true;
+  } else if (parts.length && reviewAutoUnticked) {
+    reviewNeedsReviewCheckbox.checked = true;
+    reviewAutoUnticked = false;
+  }
+}
+reviewNeedsReviewCheckbox.addEventListener("change", () => {
+  reviewNeedsReviewTouched = true;
+  reviewAutoUnticked = false;
+  updatePartNavigator();
+});
+
+// Draws one outline per part still to settle over the scan, in the editor's
+// colours. The overlay is first fitted to the part of the stage the image
+// actually occupies (object-fit: contain letterboxes it), then each box goes
+// in by page-fraction percentages - so zoom and resize only need this called
+// again.
+function layoutScanBoxes() {
+  const imageW = reviewImage.naturalWidth, imageH = reviewImage.naturalHeight;
+  const stageW = reviewImageStage.clientWidth, stageH = reviewImageStage.clientHeight;
+  reviewScanBoxes.innerHTML = "";
+  if (!imageW || !imageH || !stageW || !stageH) return;
+  const scale = Math.min(stageW / imageW, stageH / imageH);
+  const width = imageW * scale, height = imageH * scale;
+  Object.assign(reviewScanBoxes.style, {
+    left: `${(stageW - width) / 2}px`, top: `${(stageH - height) / 2}px`,
+    width: `${width}px`, height: `${height}px`,
+  });
+  remainingParts().forEach((range, index) => {
+    if (!range.box) return;
+    const [x0, y0, x1, y1] = range.box;
+    const el = document.createElement("div");
+    el.className = `scan-box scan-box-${range.level}`;
+    el.dataset.index = String(index);
+    el.title = `${CONFIDENCE_LEVEL_LABEL[range.level]} - click to select its text`;
+    Object.assign(el.style, {
+      left: `${(x0 * 100).toFixed(2)}%`, top: `${(y0 * 100).toFixed(2)}%`,
+      width: `${((x1 - x0) * 100).toFixed(2)}%`, height: `${((y1 - y0) * 100).toFixed(2)}%`,
+    });
+    reviewScanBoxes.appendChild(el);
+  });
+}
+reviewImage.addEventListener("load", layoutScanBoxes);
+window.addEventListener("resize", layoutScanBoxes);
+
+// Scrolls the editor so the line holding character `offset` sits a third of
+// the way down - measured from the hidden copy of the text the line numbers
+// use (see updateReviewLineNumbers), which is laid out exactly like it.
+function scrollEditorTo(offset) {
+  const measure = document.getElementById("review-line-measure");
+  const lineIndex = reviewMarkdown.value.slice(0, offset).split("\n").length - 1;
+  const row = measure.children[lineIndex];
+  if (!row) return;
+  reviewMarkdown.scrollTop = Math.max(0, row.offsetTop - reviewMarkdown.clientHeight / 3);
+}
+
+// Selects doubtful part `index` (of `ranges`) in the editor and brings its
+// outline into view on the scan, so both sides point at the same spot.
+function focusUncertainPart(ranges, index) {
+  const part = ranges[index];
+  reviewMarkdown.focus();
+  reviewMarkdown.setSelectionRange(part.start, part.end);
+  scrollEditorTo(part.start);
+  const boxEl = Array.from(reviewScanBoxes.children).find((c) => c.dataset.index === String(index));
+  if (boxEl) {
+    // Measured on screen rather than summed from offsets, so the centring
+    // (zoomed out below 100%) and the letterboxing in whole-page mode are
+    // both accounted for.
+    const boxRect = boxEl.getBoundingClientRect();
+    const viewRect = reviewImageViewport.getBoundingClientRect();
+    reviewImageViewport.scrollTo({
+      left: reviewImageViewport.scrollLeft + (boxRect.left - viewRect.left) + boxRect.width / 2 -
+        reviewImageViewport.clientWidth / 2,
+      top: reviewImageViewport.scrollTop + (boxRect.top - viewRect.top) + boxRect.height / 2 -
+        reviewImageViewport.clientHeight / 2,
+      behavior: "smooth",
+    });
+    boxEl.classList.remove("pulse");
+    void boxEl.offsetWidth;  // restart the animation if it was already running
+    boxEl.classList.add("pulse");
+  }
+  updatePartNavigator();
+}
+
+// Steps to the next (direction 1) or previous (-1) part from the selection,
+// wrapping round - a reviewer walks exactly the doubtful parts instead of
+// hunting for colour.
+function stepUncertainPart(direction) {
+  const parts = remainingParts();
+  if (!parts.length) {
+    updatePartNavigator();
+    return;
+  }
+  const selStart = reviewMarkdown.selectionStart || 0, selEnd = reviewMarkdown.selectionEnd || 0;
+  let index;
+  if (direction > 0) {
+    index = parts.findIndex((p) => p.start >= selEnd);
+    if (index === -1) index = 0;
+  } else {
+    index = -1;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (parts[i].end <= selStart) {
+        index = i;
+        break;
+      }
+    }
+    if (index === -1) index = parts.length - 1;
+  }
+  focusUncertainPart(parts, index);
+}
+function selectNextUncertainPart() { stepUncertainPart(1); }
+
+// "✓ Looks right": the selected part is fine as it is - clear it and move on.
+// Confirms every copy of the same text at once (the same doubt).
+function confirmCurrentPart() {
+  const parts = remainingParts();
+  const current = currentPartIndex(parts);
+  if (current < 0) return;
+  const part = parts[current];
+  reviewDismissed.add(partKey(part.level, reviewMarkdown.value.slice(part.start, part.end)));
+  reviewMarkdown.setSelectionRange(part.end, part.end);
+  updateReviewHighlight();
+  if (remainingParts().length) stepUncertainPart(1);
+}
+
+reviewPrevUncertainBtn.addEventListener("click", () => stepUncertainPart(-1));
+reviewNextUncertainBtn.addEventListener("click", () => stepUncertainPart(1));
+reviewLooksRightBtn.addEventListener("click", confirmCurrentPart);
+// The navigator follows the cursor: clicking or moving off a part, or
+// selecting one by hand, updates what "Looks right" would apply to.
+for (const type of ["mouseup", "keyup", "select"]) reviewMarkdown.addEventListener(type, updatePartNavigator);
+
+// Clicking an outline on the scan selects that part's text.
+reviewScanBoxes.addEventListener("click", (e) => {
+  const boxEl = e.target.closest(".scan-box");
+  if (!boxEl) return;
+  const parts = remainingParts();
+  const index = Number(boxEl.dataset.index);
+  if (parts[index]) focusUncertainPart(parts, index);
+});
+
+// --- Edits the browser can undo ---
+// execCommand("insertText") on a selection is the one way to change a
+// textarea's text that joins its own undo history - setting .value wipes
+// that history, which made a mistaken spelling fix or "replace" permanent.
+// Falls back to setting .value where the command isn't available.
+function replaceInEditor(start, end, text) {
+  const scrollTop = reviewMarkdown.scrollTop;
+  reviewMarkdown.focus();
+  reviewMarkdown.setSelectionRange(start, end);
+  let done = false;
+  try {
+    done = typeof document.execCommand === "function" && document.execCommand("insertText", false, text);
+  } catch {
+    done = false;
+  }
+  if (!done) {
+    const value = reviewMarkdown.value;
+    reviewMarkdown.value = value.slice(0, start) + text + value.slice(end);
+    reviewMarkdown.setSelectionRange(start + text.length, start + text.length);
+  }
+  reviewMarkdown.scrollTop = scrollTop;
+  updateReviewHighlight();
+}
+
+// Replaces every copy of `find` as one undoable edit; returns how many. Only
+// the stretch from the first copy to the end of the last is rewritten (the
+// same result as rewriting it all - nothing outside it can match), so the
+// cursor ends up by the change instead of at the end of the page.
+function replaceAllInEditor(find, replacement) {
+  const value = reviewMarkdown.value;
+  const count = countOccurrences(value, find);
+  if (!count) return 0;
+  const from = value.indexOf(find);
+  const to = value.lastIndexOf(find) + find.length;
+  replaceInEditor(from, to, value.slice(from, to).split(find).join(replacement));
+  return count;
+}
+
+function editorHistory(command) {
+  reviewMarkdown.focus();
+  let done = false;
+  try {
+    done = typeof document.execCommand === "function" && document.execCommand(command);
+  } catch {
+    done = false;
+  }
+  if (!done) {
+    reviewStatus.textContent = command === "undo"
+      ? "Press Ctrl+Z in the text to undo." : "Press Ctrl+Y in the text to redo.";
+  }
+  updateReviewHighlight();
+}
+document.getElementById("review-undo-btn").addEventListener("click", () => editorHistory("undo"));
+document.getElementById("review-redo-btn").addEventListener("click", () => editorHistory("redo"));
+
+// --- Find & replace (Ctrl+H) ---
+// For the misreading OCR makes again and again on a page: fix it everywhere
+// in one step (and undo it in one step). Matches are marked in the editor
+// while the bar is open.
+const reviewFindBar = document.getElementById("review-find-bar");
+const reviewFindInput = document.getElementById("review-find-input");
+const reviewReplaceInput = document.getElementById("review-replace-input");
+const reviewFindCount = document.getElementById("review-find-count");
+const reviewFindNextBtn = document.getElementById("review-find-next-btn");
+const reviewReplaceAllBtn = document.getElementById("review-replace-all-btn");
+
+function findBarOpen() {
+  return !reviewFindBar.classList.contains("hidden");
+}
+
+// What the editor marks as find matches: the find text, while the bar is open.
+function currentFindText() {
+  return findBarOpen() ? reviewFindInput.value : "";
+}
+
+function refreshFindCount() {
+  if (!findBarOpen()) return;
+  const needle = reviewFindInput.value;
+  const count = countOccurrences(reviewMarkdown.value, needle);
+  reviewFindCount.textContent = needle ? (count ? `${count} found` : "Not found") : "";
+  reviewFindNextBtn.disabled = !count;
+  reviewReplaceAllBtn.disabled = !count;
+}
+
+function openFindBar() {
+  const selected = reviewMarkdown.value.slice(reviewMarkdown.selectionStart, reviewMarkdown.selectionEnd);
+  if (selected && !selected.includes("\n")) reviewFindInput.value = selected;
+  reviewFindBar.classList.remove("hidden");
+  reviewFindInput.focus();
+  if (typeof reviewFindInput.select === "function") reviewFindInput.select();
+  updateReviewHighlight();
+}
+
+function closeFindBar() {
+  reviewFindBar.classList.add("hidden");
+  updateReviewHighlight();
+  reviewMarkdown.focus();
+}
+
+function findNextMatch() {
+  const needle = reviewFindInput.value;
+  if (!needle) return;
+  const value = reviewMarkdown.value;
+  let at = value.indexOf(needle, reviewMarkdown.selectionEnd || 0);
+  if (at === -1) at = value.indexOf(needle);
+  if (at === -1) return;
+  reviewMarkdown.focus();
+  reviewMarkdown.setSelectionRange(at, at + needle.length);
+  scrollEditorTo(at);
+  updatePartNavigator();
+}
+
+function replaceAllMatches() {
+  const count = replaceAllInEditor(reviewFindInput.value, reviewReplaceInput.value);
+  reviewFindCount.textContent = count ? `Replaced ${count}` : "Not found";
+}
+
+document.getElementById("review-find-btn").addEventListener("click", openFindBar);
+document.getElementById("review-find-close-btn").addEventListener("click", closeFindBar);
+reviewFindNextBtn.addEventListener("click", findNextMatch);
+reviewReplaceAllBtn.addEventListener("click", replaceAllMatches);
+reviewFindInput.addEventListener("input", updateReviewHighlight);
+reviewFindInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    findNextMatch();
+  }
+});
+reviewReplaceInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    replaceAllMatches();
+  }
+});
+
+// --- "✎ Type it in…": transcribe an unreadable region ---
+// Shows the region's own image (the crop the engine kept) with a box to type
+// what it says; the text then replaces the image line, as one undoable edit -
+// no editing of markdown image links by hand.
+const reviewTypeDialog = document.getElementById("review-type-dialog");
+const reviewTypeImage = document.getElementById("review-type-image");
+const reviewTypeInput = document.getElementById("review-type-input");
+let reviewTypeTarget = null;  // {start, text, box} of the image line being replaced
+
+function typeDialogOpen() {
+  return Boolean(reviewTypeDialog.open);
+}
+
+// The part of the scan inside `box` (page fractions), with a little margin,
+// as a data: URL - or "" if it can't be cut. Stands in for the kept image
+// when that can't be shown.
+function cropScanRegion(box) {
+  const w = reviewImage.naturalWidth, h = reviewImage.naturalHeight;
+  if (!box || !w || !h) return "";
+  const margin = 0.01;
+  const sx = Math.max(0, (box[0] - margin) * w), sy = Math.max(0, (box[1] - margin) * h);
+  const sw = Math.min(w, (box[2] + margin) * w) - sx, sh = Math.min(h, (box[3] + margin) * h) - sy;
+  if (!(sw > 0 && sh > 0)) return "";
+  const canvas = document.createElement("canvas");
+  const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+  if (!ctx) return "";
+  canvas.width = Math.round(sw);
+  canvas.height = Math.round(sh);
+  try {
+    ctx.drawImage(reviewImage, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png");
+  } catch {
+    return "";
+  }
+}
+
+function showTypeImage(src) {
+  reviewTypeImage.classList.toggle("hidden", !src);
+  if (src) reviewTypeImage.src = src;
+}
+// The kept image didn't load: show the region cut from the scan instead.
+reviewTypeImage.addEventListener("error", () => {
+  const crop = reviewTypeTarget ? cropScanRegion(reviewTypeTarget.box) : "";
+  showTypeImage(crop && reviewTypeImage.src !== crop ? crop : "");
+});
+
+function openTypeItIn() {
+  const parts = remainingParts();
+  const current = currentPartIndex(parts);
+  const part = current >= 0 ? parts[current] : null;
+  if (!part || part.level !== "unread") return;
+  const line = reviewMarkdown.value.slice(part.start, part.end);
+  reviewTypeTarget = { start: part.start, text: line, box: part.box };
+  showTypeImage(embeddedImageUrl(line) || cropScanRegion(part.box));
+  reviewTypeInput.value = "";
+  if (typeof reviewTypeDialog.showModal === "function") reviewTypeDialog.showModal();
+  else reviewTypeDialog.open = true;
+  reviewTypeInput.focus();
+}
+
+function closeTypeItIn() {
+  if (typeof reviewTypeDialog.close === "function") reviewTypeDialog.close();
+  else reviewTypeDialog.open = false;
+}
+
+// Where the target image line is now (the text may have changed meanwhile),
+// or -1 if it's gone.
+function typeTargetStart() {
+  const target = reviewTypeTarget;
+  if (!target) return -1;
+  const value = reviewMarkdown.value;
+  if (value.slice(target.start, target.start + target.text.length) === target.text) return target.start;
+  return value.indexOf(target.text);
+}
+
+function applyTypeItIn() {
+  const typed = reviewTypeInput.value.trim();
+  const start = typeTargetStart();
+  const target = reviewTypeTarget;
+  closeTypeItIn();
+  if (!typed || start < 0) return;
+  replaceInEditor(start, start + target.text.length, typed);
+  if (remainingParts().length) stepUncertainPart(1);
+}
+
+function keepTypeTargetAsImage() {
+  const start = typeTargetStart();
+  const target = reviewTypeTarget;
+  closeTypeItIn();
+  if (start < 0) return;
+  reviewMarkdown.focus();
+  reviewMarkdown.setSelectionRange(start, start + target.text.length);
+  confirmCurrentPart();
+}
+
+reviewTypeItBtn.addEventListener("click", openTypeItIn);
+document.getElementById("review-type-apply-btn").addEventListener("click", applyTypeItIn);
+document.getElementById("review-type-cancel-btn").addEventListener("click", closeTypeItIn);
+document.getElementById("review-type-keep-btn").addEventListener("click", keepTypeTargetAsImage);
+
+// Keyboard: Ctrl+Enter approves the page; Alt+N / Alt+P step through the
+// doubtful parts and Alt+Y confirms one; Ctrl+H opens Find & replace - a
+// reviewer working through a long book shouldn't need the mouse for the
+// things they do on every page. While "Type it in…" is open it owns the
+// keyboard (Ctrl+Enter there replaces; Esc closes it natively).
+//
+// Letters are read from the physical key (e.code) where the browser gives
+// it: with a Thai keyboard layout active, Alt+N types "ื" as e.key, and on a
+// Mac Option+N is a dead key - the shortcut should work regardless.
+function shortcutLetter(e) {
+  if (typeof e.code === "string" && /^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+  return (e.key || "").toLowerCase();
+}
+document.addEventListener("keydown", (e) => {
+  // Only while the review is actually on screen - not from another tab
+  // mid-review (offsetParent is null under a display:none tab).
+  if (reviewPanel.classList.contains("hidden") || reviewPanel.offsetParent === null || !reviewSessionId) return;
+  if (typeDialogOpen()) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      applyTypeItIn();
+    }
+    return;
+  }
+  const key = shortcutLetter(e);
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !reviewApproveBtn.disabled) {
+    e.preventDefault();
+    reviewApproveBtn.click();
+  } else if (e.altKey && key === "n") {
+    e.preventDefault();
+    stepUncertainPart(1);
+  } else if (e.altKey && key === "p") {
+    e.preventDefault();
+    stepUncertainPart(-1);
+  } else if (e.altKey && key === "y") {
+    e.preventDefault();
+    confirmCurrentPart();
+  } else if ((e.ctrlKey || e.metaKey) && key === "h") {
+    e.preventDefault();
+    openFindBar();
+  } else if (e.key === "Escape" && findBarOpen()) {
+    closeFindBar();
+  }
+});
 
 // One shared zoom level for both sides of the comparison (scanned image +
 // editable text) rather than two independent controls, since the point is
@@ -414,17 +1469,36 @@ let reviewEnsembleSpans = [];
 const REVIEW_ZOOM_MIN = 0.5;
 const REVIEW_ZOOM_MAX = 2.5;
 const REVIEW_ZOOM_STEP = 0.1;
-const REVIEW_BASE_FONT_REM = 0.935;
+const REVIEW_BASE_FONT_REM = 1.05;  // the proportional UI font reads best a bit larger (see style.css)
 let reviewZoom = 1;
+
+// How the scan is shown: false = "fit width" (default - the scan fills the
+// column and you scroll down it, big enough to read against the text),
+// true = "whole page" (the page fits the box, for seeing the layout at a
+// glance). Remembered in this browser.
+const LS_REVIEW_FIT = "ajandb_review_fit";
+const reviewFitBtn = document.getElementById("review-fit-btn");
+let reviewFitWholePage = Boolean(storage && storage.getItem(LS_REVIEW_FIT) === "page");
 
 function applyReviewZoom() {
   const percent = `${Math.round(reviewZoom * 100)}%`;
+  reviewImageViewport.classList.toggle("fit-page", reviewFitWholePage);
   reviewImageStage.style.width = percent;
-  reviewImageStage.style.height = percent;
+  // Fit width: height follows the image. Whole page: the stage is a box the
+  // page is fitted into (object-fit: contain - see style.css).
+  reviewImageStage.style.height = reviewFitWholePage ? percent : "";
+  reviewFitBtn.textContent = reviewFitWholePage ? "Fit width" : "Whole page";
   reviewMarkdownEditor.style.setProperty("--zoom-font-size", `${REVIEW_BASE_FONT_REM * reviewZoom}rem`);
   reviewZoomLevelEl.textContent = percent;
   updateReviewLineNumbers();  // a new font size re-wraps the lines
+  layoutScanBoxes();  // the stage changed size, so the outlines move with it
 }
+
+reviewFitBtn.addEventListener("click", () => {
+  reviewFitWholePage = !reviewFitWholePage;
+  if (storage) storage.setItem(LS_REVIEW_FIT, reviewFitWholePage ? "page" : "width");
+  applyReviewZoom();
+});
 
 function setReviewZoom(nextZoom) {
   reviewZoom = Math.min(REVIEW_ZOOM_MAX, Math.max(REVIEW_ZOOM_MIN, nextZoom));
@@ -464,20 +1538,30 @@ function updateReviewHighlight() {
     .filter((s) => s.high_divergence)
     .map((s) => Object.values(s.providers || {})[0])
     .filter(Boolean);
+  const findText = currentFindText();
   const groups = [
     { snippets: reviewSpeakingSegment ? [reviewSpeakingSegment] : [], className: "speaking" },
     { snippets: stillPresentTypos.map((t) => t.word), className: "typo" },
     { snippets: ensembleSnippets, className: "ensemble-disagreement" },
     { snippets: highDivergenceSnippets, className: "ensemble-disagreement-high" },
+    { snippets: findText ? [findText] : [], className: "find-match" },
   ];
   reviewMarkdownHighlight.innerHTML = renderHighlightedMarkdown(text, groups) + "\n";
+  layoutScanBoxes();  // an edited-away part loses its outline too
   updateReviewLineNumbers();
   hideSpellcheckMenu();  // stale menu could point at a word/position that no longer matches
+  // Redraws the tint layer and the badges too. Same rule as the typos: a weak
+  // part edited away no longer matches, and its tint goes - as does one
+  // confirmed with "Looks right".
+  updatePartNavigator();
+  refreshFindCount();
 }
 reviewMarkdown.addEventListener("input", updateReviewHighlight);
 reviewMarkdown.addEventListener("scroll", () => {
-  reviewMarkdownHighlight.scrollTop = reviewMarkdown.scrollTop;
-  reviewMarkdownHighlight.scrollLeft = reviewMarkdown.scrollLeft;
+  for (const layer of [reviewMarkdownHighlight, reviewMarkdownConfidence]) {
+    layer.scrollTop = reviewMarkdown.scrollTop;
+    layer.scrollLeft = reviewMarkdown.scrollLeft;
+  }
   updateReviewLineNumbers();
   hideSpellcheckMenu();
 });
@@ -531,9 +1615,8 @@ function showSpellcheckMenu(markEl, typoEntry, applySuggestion = (suggestion) =>
   // Every occurrence of this exact word, not just the one clicked - an
   // OCR/vision-LLM typo is normally the same mistake wherever it recurs, and
   // flagged_snippets-style matching is already by exact string throughout
-  // this app, not by position.
-  reviewMarkdown.value = reviewMarkdown.value.split(typoEntry.word).join(suggestion);
-  updateReviewHighlight();
+  // this app, not by position. One edit, so Ctrl+Z (or Undo) takes it back.
+  replaceAllInEditor(typoEntry.word, suggestion);
 }) {
   spellcheckMenu.innerHTML = "";
   const suggestions = (typoEntry.suggestions || []).slice(0, 5);
@@ -690,24 +1773,136 @@ function renderEnsembleSpans(spans) {
   }).join("");
 }
 
+// --- "Verify with second model": which provider AND which of its models
+// to ask, from the same catalog as the Data Store form's picker. Remembered
+// per provider separately from the conversion choice - a reviewer may
+// convert with one model and cross-check with a cheaper or a stronger one.
+// The default is never the model that produced the text: asking it again
+// isn't an independent check. ---
+const verifyModelSelect = document.getElementById("verify-model-select");
+const verifyModelCustom = document.getElementById("verify-model-custom");
+const verifyModelHint = document.getElementById("verify-model-hint");
+const LS_VERIFY_MODEL_PREFIX = "ajandb_verify_model_";
+// {engine, provider, model} that transcribed the session under review, as
+// the server reports it (see review.converted_with), or null.
+let reviewConvertedWith = null;
+
+function isConversionModel(provider, model) {
+  const used = reviewConvertedWith;
+  return Boolean(used && used.engine === "vision" && used.model && used.provider === provider &&
+    (model || "").trim().toLowerCase() === used.model.toLowerCase());
+}
+
+function renderVerifyModelOptions() {
+  const provider = verifyProviderSelect.value || "anthropic";
+  const entries = modelCatalog.models[provider] || [];
+  let remembered = storage ? storage.getItem(LS_VERIFY_MODEL_PREFIX + provider) : null;
+  if (remembered && isRetiringModel(remembered)) {
+    storage.removeItem(LS_VERIFY_MODEL_PREFIX + provider);
+    remembered = null;
+  }
+  fillModelOptions(verifyModelSelect, entries);
+  if (remembered && entries.some((e) => e.id === remembered)) {
+    verifyModelSelect.value = remembered;
+  } else if (remembered) {
+    verifyModelSelect.value = CUSTOM_MODEL;
+    verifyModelCustom.value = remembered;
+  } else {
+    // The provider's recommended model - or, if that's the one that
+    // converted this book, the next one listed.
+    const preferred = modelCatalog.defaults[provider] || (entries[0] && entries[0].id);
+    const independent = isConversionModel(provider, preferred)
+      ? (entries.find((e) => !isConversionModel(provider, e.id)) || {}).id
+      : preferred;
+    verifyModelSelect.value = independent || preferred || CUSTOM_MODEL;
+  }
+  verifyModelCustom.classList.toggle("hidden", verifyModelSelect.value !== CUSTOM_MODEL);
+  renderVerifyModelHint();
+}
+
+// The model id to verify with, or "" for the provider's default.
+function verifyModelId() {
+  const chosen = verifyModelSelect.value === CUSTOM_MODEL ? verifyModelCustom.value : verifyModelSelect.value;
+  return (chosen || "").trim();
+}
+
+// One line under the row: a warning if the choice can't give an independent
+// opinion, else when to pick that model (and its price).
+function renderVerifyModelHint() {
+  const provider = verifyProviderSelect.value;
+  const id = verifyModelId();
+  if (id && isConversionModel(provider, id)) {
+    verifyModelHint.textContent =
+      "That's the model that converted this page - pick another one for an independent check.";
+  } else if (verifyModelSelect.value === CUSTOM_MODEL) {
+    verifyModelHint.textContent = isRetiringModel(id)
+      ? `${id} is being shut down by its provider - pick a current model from the list.`
+      : "Any model id the provider's API accepts - it's passed through unchanged.";
+  } else {
+    const entry = (modelCatalog.models[provider] || []).find((e) => e.id === id);
+    verifyModelHint.textContent = entry && entry.description ? `Second opinion: ${entry.description}` : "";
+  }
+}
+
+function rememberVerifyModel() {
+  if (!storage) return;
+  const key = LS_VERIFY_MODEL_PREFIX + (verifyProviderSelect.value || "anthropic");
+  const id = verifyModelId();
+  if (id) storage.setItem(key, id);
+  else storage.removeItem(key);
+}
+
+verifyProviderSelect.addEventListener("change", renderVerifyModelOptions);
+verifyModelSelect.addEventListener("change", () => {
+  verifyModelCustom.classList.toggle("hidden", verifyModelSelect.value !== CUSTOM_MODEL);
+  if (verifyModelSelect.value === CUSTOM_MODEL) verifyModelCustom.focus();
+  rememberVerifyModel();
+  renderVerifyModelHint();
+});
+verifyModelCustom.addEventListener("input", () => {
+  rememberVerifyModel();
+  renderVerifyModelHint();
+});
+
+// When a review starts or resumes: point the cross-check at the provider
+// that *didn't* convert the book, so one click gets a genuinely independent
+// second opinion, and pick its model.
+function setReviewConvertedWith(info) {
+  reviewConvertedWith = info || null;
+  if (reviewConvertedWith && reviewConvertedWith.engine === "vision") {
+    const ids = (modelCatalog.providers || []).map((p) => p.id);
+    const other = (ids.length ? ids : ["anthropic", "openai"]).find((id) => id !== reviewConvertedWith.provider);
+    if (other) verifyProviderSelect.value = other;
+  }
+  renderVerifyModelOptions();
+}
+
+function providerDisplayName(provider) {
+  const entry = (modelCatalog.providers || []).find((p) => p.id === provider);
+  return entry ? entry.label : provider === "openai" ? "GPT" : "Claude";
+}
+
 reviewVerifyBtn.addEventListener("click", async () => {
   if (!reviewSessionId) return;
   const provider = verifyProviderSelect.value;
-  const providerLabel = provider === "anthropic" ? "Claude" : "GPT-4o";
-  verifyStatus.textContent = `Asking ${providerLabel} for a second opinion…`;
+  const model = verifyModelId();
+  const asked = model ? modelDisplayName(provider, model) : providerDisplayName(provider);
+  verifyStatus.textContent = `Asking ${asked} for a second opinion…`;
   verifyPanel.classList.add("hidden");
   reviewVerifyBtn.disabled = true;
   try {
     const res = await fetch(`/api/review/${reviewSessionId}/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, ...currentApiKeys() }),
+      body: JSON.stringify({ provider, ...(model ? { model } : {}), ...currentApiKeys() }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Verification failed");
     renderConsole(data.log);
-    verifyAgreementLabel.textContent =
-      `${data.agreement_ratio}% word-level agreement with ${providerLabel}`;
+    // Named by what the server says it asked (a blank choice resolves to the
+    // provider's default there).
+    const answered = data.model ? modelDisplayName(data.provider || provider, data.model) : asked;
+    verifyAgreementLabel.textContent = `${data.agreement_ratio}% word-level agreement with ${answered}`;
     verifyDiffEl.innerHTML = renderWordDiff(data.diff);
     verifyPanel.classList.remove("hidden");
     verifyStatus.textContent = "";
@@ -719,20 +1914,53 @@ reviewVerifyBtn.addEventListener("click", async () => {
 });
 
 function setReviewControlsEnabled(enabled) {
-  document.getElementById("file-input").disabled = !enabled;
-  document.getElementById("upload-btn").disabled = !enabled;
+  uploadFormLocked = !enabled;
+  fileInput.disabled = !enabled;
+  uploadBtn.disabled = !enabled;
   reviewModeCheckbox.disabled = !enabled;
+  if (enabled) syncUploadForm();  // back to what the chosen file allows
 }
 
+// --- Review focus mode: while a page-by-page review is on screen, the
+// upload form folds away so the scan and its text get the screen; it comes
+// back, with how the review went, when the session ends. ---
+let reviewFileName = "";
+let reviewCurrentPage = 0;
+
+function setReviewFocus(on) {
+  document.getElementById("upload-form-card").classList.toggle("hidden", on);
+  if (on) uploadJob.hide();
+}
+
+// Which engine reads this book's pages, for the session header.
+function reviewEngineLabel() {
+  const used = reviewConvertedWith;
+  if (!used) return "";
+  if (used.engine !== "vision") return "Classical OCR";
+  return modelDisplayName(used.provider, used.model) || providerDisplayName(used.provider);
+}
+
+// Covers both panes while the next page converts (`text`), or says why it
+// couldn't (`error`, with Try again); neither clears it.
+function setReviewLoading(text, { error = false } = {}) {
+  const overlay = document.getElementById("review-loading");
+  overlay.classList.toggle("hidden", !text);
+  overlay.classList.toggle("is-error", Boolean(text) && error);
+  document.getElementById("review-loading-text").textContent = text || "";
+  document.getElementById("review-loading-retry-btn").classList.toggle("hidden", !error);
+  reviewMarkdown.readOnly = Boolean(text);
+}
+
+document.getElementById("review-loading-retry-btn").addEventListener("click", () => reviewRetryBtn.click());
+
 async function startReview(file) {
-  const status = document.getElementById("upload-status");
-  const categoryInput = document.getElementById("category-input");
-  const engine = engineSelect.value;
+  const engine = currentEngine();
   const formData = new FormData();
   formData.append("file", file);
   formData.append("engine", engine);
   if (engine === "vision") {
     formData.append("provider", uploadProviderSelect.value);
+    if (currentModelId()) formData.append("model", currentModelId());
     formData.append("dpi", uploadDpiInput.value);
   }
   if (categoryInput.value.trim()) formData.append("category", categoryInput.value.trim());
@@ -742,28 +1970,29 @@ async function startReview(file) {
   if (keys.anthropic_api_key) formData.append("anthropic_api_key", keys.anthropic_api_key);
   if (keys.openai_api_key) formData.append("openai_api_key", keys.openai_api_key);
 
-  status.textContent = "Converting page 1…";
   document.getElementById("upload-chunks").innerHTML = "";
+  document.getElementById("upload-status").textContent = "";
   renderConsole([]);
   setReviewControlsEnabled(false);
+  uploadJob.start(`Reading the first page of ${file.name}`,
+    engine === "vision" ? "Sending it to the model…" : "Reading it on this computer…");
   try {
     const res = await fetch("/api/review/start", { method: "POST", body: formData });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Failed to start review");
     reviewSessionId = data.session_id;
     reviewTotalPages = data.total_pages;
-    status.textContent = "";
+    reviewFileName = file.name;
     renderConsole(data.log);
 
-    // Default "verify with second model" to whichever provider *wasn't*
-    // used for this conversion, so one click gets a genuinely independent
-    // second opinion instead of just re-asking the same model.
-    const originalProvider = engine === "vision" ? uploadProviderSelect.value : "anthropic";
-    verifyProviderSelect.value = originalProvider === "anthropic" ? "openai" : "anthropic";
-
+    setReviewConvertedWith(data.converted_with);
+    setReviewFocus(true);
     showReviewPage(data.page);
+    // Bring the panel up so the scan and the text are both on screen
+    // without hunting for them.
+    reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
-    status.textContent = `Error: ${err.message}`;
+    uploadJob.finish({ state: "error", title: `Couldn't start the review of ${file.name}`, meta: err.message });
     setReviewControlsEnabled(true);
   }
 }
@@ -772,7 +2001,7 @@ async function startReview(file) {
 // through (see backend/sources.py) - called from a book card's "Resume
 // conversion" button in the Data Search tab. Switches to the Data Store
 // tab so the review panel (which lives there) is actually visible.
-async function resumeReview(bookId) {
+async function resumeReview(bookId, fileName = "") {
   const keys = currentApiKeys();
   const res = await fetch(`/api/books/${bookId}/resume`, {
     method: "POST",
@@ -782,36 +2011,70 @@ async function resumeReview(bookId) {
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || "Failed to resume review");
 
-  document.querySelector('.tab-btn[data-tab="upload"]').click();
+  showTab("upload");
   reviewSessionId = data.session_id;
   reviewTotalPages = data.total_pages;
+  reviewFileName = fileName;
   reviewModeCheckbox.checked = true;
   document.getElementById("upload-status").textContent = "";
   document.getElementById("upload-chunks").innerHTML = "";
   renderConsole(data.log);
   setReviewControlsEnabled(false);
+  setReviewConvertedWith(data.converted_with);
+  setReviewFocus(true);
   showReviewPage(data.page);
+  reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function showReviewPage(page) {
   stopReadAloud();  // a new page replaced whatever was being read - don't keep reading the old one
+  setReviewLoading("");
   reviewPanel.classList.remove("hidden");
   reviewReadAloudBtn.classList.toggle("hidden", !enableReadAloudCheckbox.checked);
   reviewRetryBtn.classList.add("hidden");
   reviewApproveBtn.disabled = false;
   reviewSkipBtn.disabled = false;
+  reviewCurrentPage = Number(page.page_number) || 0;
   reviewProgress.textContent = `Page ${page.page_number} of ${reviewTotalPages}`;
-  const confidenceText = page.confidence === null || page.confidence === undefined
-    ? "n/a" : `${page.confidence}%`;
-  reviewBadges.innerHTML =
-    `Confidence: ${confidenceText}` +
-    (page.needs_review ? ` <span class="badge">Needs review</span>` : "") +
-    (page.agreement_pct !== null && page.agreement_pct !== undefined
-      ? ` <span class="badge badge-resumable">Ensemble agreement: ${page.agreement_pct}%</span>` : "");
+  // The session header: which file, read how, and how far through it is -
+  // every page before this one has been approved or skipped.
+  document.getElementById("review-file-name").textContent = reviewFileName || "this file";
+  const engineTag = document.getElementById("review-engine-tag");
+  engineTag.textContent = reviewEngineLabel();
+  engineTag.classList.toggle("hidden", !engineTag.textContent);
+  const done = Math.max(0, reviewCurrentPage - 1);
+  document.getElementById("review-pages-bar").style.width =
+    `${reviewTotalPages ? Math.round((done / reviewTotalPages) * 100) : 0}%`;
+  document.getElementById("review-pages-text").textContent =
+    `${done} of ${plural(reviewTotalPages, "page")} done`;
+  // The badges are drawn by renderReviewBadges (via updateReviewHighlight
+  // below), so their counts follow the parts still to settle.
+  reviewPageInfo = {
+    confidenceText: page.confidence === null || page.confidence === undefined ? "n/a" : `${page.confidence}%`,
+    agreementPct: page.agreement_pct,
+  };
   reviewImage.src = `data:image/png;base64,${page.image_base64}`;
   reviewMarkdown.value = page.markdown;
+  // A new page starts at its top on both sides (in fit-width mode the scan
+  // scrolls, and the previous page may have been left scrolled down).
+  reviewImageViewport.scrollTo({ left: 0, top: 0 });
+  reviewMarkdown.setSelectionRange(0, 0);  // so "Next part" starts from the first one
+  reviewMarkdown.scrollTop = 0;
+  for (const layer of [reviewMarkdownHighlight, reviewMarkdownConfidence]) layer.scrollTop = 0;
   reviewTypos = page.typos || [];
   reviewEnsembleSpans = page.ensemble_diff || [];
+  reviewConfidenceSpans = page.confidence_spans || [];
+  reviewDismissed = new Set();
+  reviewNeedsReviewTouched = false;
+  reviewAutoUnticked = false;
+  reviewHadParts = confidenceRanges(reviewMarkdown.value, reviewConfidenceSpans).length > 0;
+  if (typeDialogOpen()) closeTypeItIn();  // it pointed at the previous page's text
+  reviewTypeTarget = null;
+  // Pre-ticked from the engine's own verdict; unticked by the navigator once
+  // every doubtful part is settled (or by the reviewer), so a fixed page
+  // doesn't stay flagged forever. (Find & replace stays open across pages:
+  // the same misreading tends to recur through a book.)
+  reviewNeedsReviewCheckbox.checked = Boolean(page.needs_review);
   updateReviewHighlight();
   reviewStatus.textContent = "";
 
@@ -829,14 +2092,26 @@ function showReviewPage(page) {
   }
 }
 
-function endReviewSession(message) {
+// Ends the session on screen: the form comes back, with a card saying how
+// the review went and where to go next.
+function endReviewSession({ state = "done", title, meta = "" }) {
   stopReadAloud();
+  if (typeDialogOpen()) closeTypeItIn();
+  setReviewLoading("");
   reviewPanel.classList.add("hidden");
   verifyPanel.classList.add("hidden");
   ensemblePanel.classList.add("hidden");
   reviewSessionId = null;
   setReviewControlsEnabled(true);
-  document.getElementById("upload-status").textContent = message;
+  setReviewFocus(false);
+  const name = reviewFileName;
+  uploadJob.finish({
+    state, title, meta,
+    actions: [
+      ...(name ? [{ label: "Show in library", primary: true, onClick: () => showBookInLibrary(name) }] : []),
+      { label: "Add another file", onClick: resetUploadForm },
+    ],
+  });
   loadBooks();
 }
 
@@ -844,7 +2119,14 @@ async function reviewAction(path, body) {
   reviewApproveBtn.disabled = true;
   reviewSkipBtn.disabled = true;
   reviewRetryBtn.classList.add("hidden");
-  reviewStatus.textContent = "Converting next page…";
+  reviewStatus.textContent = "";
+  const next = reviewCurrentPage + 1;
+  const last = next > reviewTotalPages;
+  setReviewLoading({
+    approve: last ? `Saving page ${reviewCurrentPage}…` : `Page ${reviewCurrentPage} saved - reading page ${next} of ${reviewTotalPages}…`,
+    skip: last ? "Finishing…" : `Page ${reviewCurrentPage} skipped - reading page ${next} of ${reviewTotalPages}…`,
+    retry: `Trying page ${next} of ${reviewTotalPages} again…`,
+  }[path] || "Working…");
   try {
     const res = await fetch(`/api/review/${reviewSessionId}/${path}`, {
       method: "POST",
@@ -855,12 +2137,17 @@ async function reviewAction(path, body) {
     if (!res.ok) throw new Error(data.detail || "Request failed");
     renderConsole(data.log);
     if (data.done) {
-      endReviewSession(
-        `Review complete: ${data.total_saved} page(s) saved, category "${escapeHtml(data.category)}".`);
+      endReviewSession({
+        title: `Review complete - ${reviewFileName || "the file"}`,
+        meta: `${plural(data.total_saved, "page")} saved · ${data.category}`,
+      });
     } else {
       showReviewPage(data.page);
     }
   } catch (err) {
+    // The page on screen was already dealt with; what failed is reading the
+    // next one - say so over the panes, with Try again right there.
+    setReviewLoading(`Couldn't read page ${next}: ${err.message}`, { error: true });
     reviewStatus.textContent = `Error: ${err.message}`;
     reviewRetryBtn.classList.remove("hidden");
     reviewApproveBtn.disabled = true;
@@ -869,7 +2156,7 @@ async function reviewAction(path, body) {
 }
 
 reviewApproveBtn.addEventListener("click", () => {
-  reviewAction("approve", { markdown: reviewMarkdown.value });
+  reviewAction("approve", { markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked });
 });
 reviewSkipBtn.addEventListener("click", () => {
   reviewAction("skip", null);
@@ -884,68 +2171,239 @@ reviewCancelBtn.addEventListener("click", async () => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Request failed");
     renderConsole(data.log);
-    endReviewSession(`Review cancelled: ${data.total_saved} page(s) already saved.`);
+    endReviewSession({
+      state: "info",
+      title: `Review stopped - ${reviewFileName || "the file"}`,
+      meta: `${plural(data.total_saved, "page")} saved so far - carry on any time with ` +
+        "\"Resume conversion\" on the book in Data Search.",
+    });
   } catch (err) {
     // Review sessions live only in the server's memory, so this is almost
     // always the server having restarted (deploy.sh re-run, Ctrl+C) or a
     // shared tunnel link that has since changed - "Failed to fetch" / "Unknown
     // review session" on their own don't tell anyone what to do next.
-    endReviewSession(
-      `Review closed, but the server couldn't confirm it (${err.message}) - it probably restarted. ` +
-      "Every page you approved is already saved. To carry on from where you stopped, use " +
-      "\"Resume conversion\" on this book in the Data Search tab.");
+    endReviewSession({
+      state: "error",
+      title: "Review closed, but the server couldn't confirm it",
+      meta: `${err.message} - it probably restarted. Every page you approved is already saved; ` +
+        "to carry on from where you stopped, use \"Resume conversion\" on this book in Data Search.",
+    });
   }
 });
+
+// --- Search: every stored page, by keyword. A result shows where the page
+// is and the matching excerpt, and opens the page itself in place. ---
+const searchInput = document.getElementById("search-input");
+const searchResultsEl = document.getElementById("search-results");
+const searchSummary = document.getElementById("search-summary");
 
 document.getElementById("search-btn").addEventListener("click", runSearch);
-document.getElementById("search-input").addEventListener("keydown", (e) => {
+searchInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") runSearch();
+  if (e.key === "Escape") clearSearch();
+});
+document.getElementById("search-clear-btn").addEventListener("click", () => {
+  clearSearch();
+  searchInput.focus();
 });
 
-async function runSearch() {
-  const q = document.getElementById("search-input").value.trim();
-  const results = document.getElementById("search-results");
-  results.innerHTML = "";
-  if (!q) return;
-
-  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-  const data = await res.json();
-  if (!data.length) {
-    results.innerHTML = "<li>No matches.</li>";
-    return;
-  }
-  data.forEach((doc) => {
-    const li = document.createElement("li");
-    const confidenceText = doc.confidence === null || doc.confidence === undefined
-      ? "n/a" : `${doc.confidence}%`;
-    li.innerHTML =
-      `<strong>${escapeHtml(doc.source_filename)}</strong> ` +
-      `<span class="doc-meta">page ${doc.page_number}/${doc.total_pages} · ` +
-      `${escapeHtml(doc.category)} · confidence ${confidenceText}` +
-      (doc.needs_review ? ` · <span class="badge">Needs review</span>` : "") +
-      `</span><br>${doc.snippet}`;
-    results.appendChild(li);
-  });
+function clearSearch() {
+  searchInput.value = "";
+  searchResultsEl.innerHTML = "";
+  setSearchSummary("");
 }
 
-// --- Browse all books: every uploaded source file, grouped from its chunks
-// (see db.list_books()'s docstring for how "one book" is identified). ---
+function setSearchSummary(text) {
+  document.getElementById("search-summary-text").textContent = text;
+  searchSummary.classList.toggle("hidden", !text);
+}
+
+async function runSearch() {
+  const q = searchInput.value.trim();
+  searchResultsEl.innerHTML = "";
+  if (!q) {
+    setSearchSummary("");
+    return;
+  }
+  setSearchSummary("Searching…");
+  let data;
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Search failed");
+  } catch (err) {
+    setSearchSummary(`Search failed: ${err.message}`);
+    return;
+  }
+  if (!data.length) {
+    setSearchSummary(`No pages match “${q}”.`);
+    searchResultsEl.innerHTML = `<li class="empty-state">Try other or fewer words.</li>`;
+    return;
+  }
+  const books = new Set(data.map((doc) => doc.source_filename)).size;
+  setSearchSummary(`${plural(data.length, "page")} in ${plural(books, "book")} match “${q}”` +
+    (data.length >= 50 ? " - the 50 best are shown" : ""));
+  data.forEach((doc) => searchResultsEl.appendChild(renderSearchResult(doc)));
+}
+
+function renderSearchResult(doc) {
+  const li = document.createElement("li");
+  li.className = "search-result";
+  const confidence = confidenceText(doc.confidence);
+  // doc.snippet is already-escaped HTML whose only markup is the <mark>
+  // highlight tags db.search() adds itself - cleanSnippet only takes the
+  // markdown symbols out of it. Every other field is escaped here.
+  li.innerHTML =
+    `<div class="result-head">` +
+    `<span class="result-title">${escapeHtml(doc.source_filename)}</span>` +
+    `<span class="result-meta">Page ${escapeHtml(doc.page_number)} of ${escapeHtml(doc.total_pages)}` +
+    (doc.category ? ` · ${escapeHtml(doc.category)}` : "") +
+    (confidence ? ` · ${escapeHtml(confidence)}` : "") + `</span>` +
+    (doc.needs_review ? `<span class="badge badge-warn">Needs review</span>` : "") +
+    `<button class="ghost btn-sm result-open-btn" type="button" aria-expanded="false">Open page</button>` +
+    `</div>` +
+    `<div class="result-snippet">${cleanSnippet(doc.snippet)}</div>` +
+    `<div class="result-page hidden"></div>`;
+  const openBtn = li.querySelector(".result-open-btn");
+  const pageEl = li.querySelector(".result-page");
+  let loaded = false;
+  openBtn.addEventListener("click", async () => {
+    if (!pageEl.classList.contains("hidden")) {
+      pageEl.classList.add("hidden");
+      openBtn.textContent = "Open page";
+      openBtn.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (!loaded) {
+      openBtn.textContent = "Opening…";
+      try {
+        const res = await fetch(`/api/documents/${doc.id}`);
+        const page = await res.json();
+        if (!res.ok) throw new Error(page.detail || "Couldn't open the page");
+        renderChunks(pageEl, [page]);  // with its Edit button, as in the library
+        loaded = true;
+      } catch (err) {
+        pageEl.innerHTML = `<p class="status">Error: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+    pageEl.classList.remove("hidden");
+    openBtn.textContent = "Hide page";
+    openBtn.setAttribute("aria-expanded", "true");
+  });
+  return li;
+}
+
+// --- The library: every uploaded source file, grouped from its chunks (see
+// db.list_books()'s docstring for how "one book" is identified), narrowed
+// and ordered by the toolbar above it. Each card is built once per load and
+// kept, so filtering never closes an open "View pages" or a half-typed label. ---
 const booksListEl = document.getElementById("books-list");
+const libraryFilterInput = document.getElementById("library-filter");
+const librarySortSelect = document.getElementById("library-sort");
+const LS_LIBRARY_SORT = "ajandb_library_sort";
+let libraryBooks = [];
+let libraryStatus = "all";
+const bookCards = new Map();  // book id -> its card element
+
+if (storage && storage.getItem(LS_LIBRARY_SORT)) librarySortSelect.value = storage.getItem(LS_LIBRARY_SORT);
 
 async function loadBooks() {
-  booksListEl.textContent = "Loading…";
+  if (!libraryBooks.length) booksListEl.innerHTML = `<p class="hint loading-line">Loading…</p>`;
   try {
     const res = await fetch("/api/books");
     const books = await res.json();
-    booksListEl.innerHTML = "";
-    if (!books.length) {
-      booksListEl.innerHTML = `<p class="hint">No books uploaded yet.</p>`;
-      return;
-    }
-    books.forEach((book) => booksListEl.appendChild(renderBookCard(book)));
+    if (!res.ok) throw new Error(books.detail || "Couldn't load the library");
+    libraryBooks = books;
+    bookCards.clear();
+    renderCategoryOptions(books);
+    renderLibrary();
   } catch (err) {
-    booksListEl.innerHTML = `<p class="status">Error: ${err.message}</p>`;
+    booksListEl.innerHTML = `<p class="status">Error: ${escapeHtml(err.message)}</p>`;
   }
+}
+
+// The counts on the status chips (and the header), from the books as they
+// are now - cheap, so it runs after every change made inside a card.
+function renderLibraryCounts() {
+  const counts = bookStatusCounts(libraryBooks);
+  for (const [status, count] of Object.entries(counts)) {
+    document.getElementById(`library-count-${status}`).textContent = String(count);
+  }
+  document.getElementById("books-count").textContent = libraryBooks.length ? String(libraryBooks.length) : "";
+}
+
+// Re-filters and re-orders the list. Only on a toolbar change or a fresh
+// load - never because of something done inside a card, which would make the
+// card being worked on jump away (or vanish from a "Needs review" filter).
+function renderLibrary() {
+  renderLibraryCounts();
+  document.getElementById("library-toolbar").classList.toggle("hidden", !libraryBooks.length);
+  const emptyFilter = document.getElementById("library-empty");
+  booksListEl.innerHTML = "";
+  if (!libraryBooks.length) {
+    booksListEl.innerHTML = `<p class="empty-state">No books yet - add one in <strong>Data Store</strong>.</p>`;
+    emptyFilter.classList.add("hidden");
+    return;
+  }
+  const filter = { text: libraryFilterInput.value, status: libraryStatus };
+  const shown = sortBooks(libraryBooks, librarySortSelect.value).filter((book) => bookMatches(book, filter));
+  for (const book of shown) {
+    if (!bookCards.has(book.id)) bookCards.set(book.id, renderBookCard(book));
+    booksListEl.appendChild(bookCards.get(book.id));
+  }
+  emptyFilter.classList.toggle("hidden", shown.length > 0);
+}
+
+function setLibraryStatus(status) {
+  libraryStatus = status;
+  for (const radio of document.querySelectorAll('input[name="library-status"]')) {
+    radio.checked = radio.value === status;
+  }
+}
+
+libraryFilterInput.addEventListener("input", renderLibrary);
+libraryFilterInput.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  libraryFilterInput.value = "";
+  renderLibrary();
+});
+for (const radio of document.querySelectorAll('input[name="library-status"]')) {
+  radio.addEventListener("change", () => {
+    libraryStatus = radio.value;
+    renderLibrary();
+  });
+}
+librarySortSelect.addEventListener("change", () => {
+  if (storage) storage.setItem(LS_LIBRARY_SORT, librarySortSelect.value);
+  renderLibrary();
+});
+document.getElementById("library-clear-filter-btn").addEventListener("click", () => {
+  libraryFilterInput.value = "";
+  setLibraryStatus("all");
+  renderLibrary();
+});
+
+// From a finished upload or review: the library, narrowed to that book, with
+// its card brought into view and briefly highlighted.
+async function showBookInLibrary(name) {
+  showTab("search");
+  libraryFilterInput.value = name;
+  setLibraryStatus("all");
+  await loadBooks();
+  const book = libraryBooks.find((b) => b.source_filename === name);
+  const card = book && bookCards.get(book.id);
+  if (!card) return;
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+  card.classList.remove("flash");
+  void card.offsetWidth;  // restart the highlight animation
+  card.classList.add("flash");
+}
+
+// "29 Nov 2026" in the reader's own locale, or "".
+function formatDay(iso) {
+  const date = iso ? new Date(iso) : null;
+  return date && !Number.isNaN(date.getTime())
+    ? date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
 }
 
 // Why a book can't be exported to Word yet, or "" if it can - the same three
@@ -953,7 +2411,7 @@ async function loadBooks() {
 // are only as fresh as the last book-list refresh).
 function docxExportBlocker(book) {
   if (book.pages_stored < book.total_pages) return "Some pages haven't been converted yet - resume the review first.";
-  if (book.needs_review_count) return `${book.needs_review_count} page(s) still need review - check and save them first.`;
+  if (book.needs_review_count) return `${plural(book.needs_review_count, "page")} still need review - check and save them first.`;
   if (!book.ready_for_publish) return "Mark this book ready for publish first.";
   return "";
 }
@@ -962,45 +2420,77 @@ function syncDocxExportButton(button, book) {
   const blocker = docxExportBlocker(book);
   button.disabled = Boolean(blocker);
   button.title = blocker || "Download this book as a Word document";
-  button.textContent = blocker ? "🔒 Export .docx" : "Export .docx";
+  button.textContent = blocker ? "🔒 Word, final (.docx)" : "Word, final (.docx)";
+}
+
+// What still needs doing, as badges (being ready for publish shows on its
+// own toggle button instead).
+function bookBadgesHtml(book) {
+  return (book.needs_review_count
+    ? `<span class="badge badge-needs-review">${plural(book.needs_review_count, "page")} to review</span>` : "") +
+    (book.resumable ? `<span class="badge badge-resumable">Incomplete</span>` : "");
+}
+
+function publishButtonLabel(book) {
+  return book.ready_for_publish ? "★ Ready for publish" : "☆ Mark ready for publish";
 }
 
 function renderBookCard(book) {
   const card = document.createElement("div");
   card.className = "book-card" + (book.needs_review_count ? " needs-review" : "");
-  const confidenceText = book.avg_confidence === null || book.avg_confidence === undefined
-    ? "n/a" : `${Math.round(book.avg_confidence)}%`;
+  const kind = fileKind(book.source_filename);
+  const confidence = confidenceText(book.avg_confidence);
   const pagesText = book.pages_stored === book.total_pages
-    ? `${book.total_pages} page(s)`
-    : `${book.pages_stored}/${book.total_pages} page(s) stored`;
+    ? plural(book.total_pages, "page")
+    : `${book.pages_stored} of ${plural(book.total_pages, "page")} stored`;
+  const added = formatDay(book.first_uploaded_at);
 
+  // What it is and where it stands on the left, what to do with it on the
+  // right; every way of getting a copy out is in one Export menu, and Delete
+  // sits behind "More" rather than in reach of every stray click.
   card.innerHTML =
-    `<div class="chunk-meta">` +
-    `<strong>${escapeHtml(book.source_filename)}</strong>` +
-    `<span>${escapeHtml(book.source_type)}</span>` +
-    `<span>${pagesText}</span>` +
-    `<span>${escapeHtml(book.category)}</span>` +
-    `<span>Confidence: ${confidenceText}</span>` +
-    (book.needs_review_count
-      ? `<span class="badge badge-needs-review">${book.needs_review_count} page(s) need review</span>` : "") +
-    (book.resumable ? `<span class="badge badge-resumable">Incomplete</span>` : "") +
+    `<div class="book-head">` +
+    `<span class="file-badge file-badge-${escapeHtml(kind.ext || "file")}" title="${escapeHtml(kind.label)} file">` +
+    `${escapeHtml(kind.ext.toUpperCase() || "FILE")}</span>` +
+    `<div class="book-info">` +
+    `<div class="book-title">${escapeHtml(book.source_filename)}</div>` +
+    `<div class="chunk-meta book-meta">` +
+    `<span>${escapeHtml(pagesText)}</span>` +
+    (book.category ? `<span>${escapeHtml(book.category)}</span>` : "") +
+    (confidence ? `<span>${escapeHtml(confidence)}</span>` : "") +
+    (added ? `<span>Added ${escapeHtml(added)}</span>` : "") +
+    `<span class="book-badges">${bookBadgesHtml(book)}</span>` +
     `</div>` +
-    `<div class="row">` +
-    `<button class="ghost view-book-btn" type="button">View pages</button>` +
-    `<a class="ghost" href="/api/books/${book.id}/export" download>Export .md</a>` +
-    `<a class="ghost" href="/api/books/${book.id}/export/docx-draft" download ` +
-    `title="Word copy of the book as it is now, marked DRAFT - available any time">Export draft .docx</a>` +
-    `<button class="ghost export-docx-btn" type="button">Export .docx</button>` +
-    (book.has_original
-      ? `<a class="ghost" href="/api/books/${book.id}/original" target="_blank">View original</a>` +
-        `<a class="ghost" href="/api/books/${book.id}/original/export" download>Export original</a>`
-      : "") +
+    `</div>` +
+    `<div class="book-actions">` +
     (book.resumable
-      ? `<button class="ghost resume-book-btn" type="button">▶ Resume conversion</button>` : "") +
-    `<button class="${book.ready_for_publish ? "" : "ghost"} publish-toggle-btn" type="button">` +
-    (book.ready_for_publish ? "✓ Ready for publish" : "☆ Mark ready for publish") +
-    `</button>` +
-    `<button class="danger delete-book-btn" type="button">Delete</button>` +
+      ? `<button class="btn-sm resume-book-btn" type="button">▶ Resume conversion</button>` : "") +
+    `<button class="ghost btn-sm view-book-btn" type="button" aria-expanded="false">View pages</button>` +
+    `<details class="menu export-menu">` +
+    `<summary class="btn ghost btn-sm">Export</summary>` +
+    `<div class="menu-items menu-right">` +
+    `<a href="/api/books/${book.id}/export" download>Markdown (.md)</a>` +
+    `<a href="/api/books/${book.id}/export/docx-draft" download ` +
+    `title="Word copy of the book as it is now, marked DRAFT - available any time">Word draft (.docx)</a>` +
+    `<button class="export-docx-btn" type="button">Word, final (.docx)</button>` +
+    (book.has_original
+      ? `<div class="menu-sep"></div>` +
+        `<a href="/api/books/${book.id}/original" target="_blank" rel="noopener">View original file</a>` +
+        `<a href="/api/books/${book.id}/original/export" download>Download original file</a>`
+      : "") +
+    `</div>` +
+    `</details>` +
+    `<button class="ghost btn-sm publish-toggle-btn${book.ready_for_publish ? " is-ready" : ""}" type="button" ` +
+    `aria-pressed="${book.ready_for_publish ? "true" : "false"}">${publishButtonLabel(book)}</button>` +
+    `<details class="menu more-menu">` +
+    `<summary class="btn ghost btn-sm icon-btn" title="More actions" aria-label="More actions for ${escapeHtml(book.source_filename)}">` +
+    `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg>` +
+    `</summary>` +
+    `<div class="menu-items menu-right">` +
+    `<button class="menu-danger delete-book-btn" type="button">Delete book…</button>` +
+    `</div>` +
+    `</details>` +
+    `</div>` +
     `</div>` +
     `<div class="label-row">` +
     `<span class="label-chips">${renderLabelChips(book.labels)}</span>` +
@@ -1026,10 +2516,12 @@ function renderBookCard(book) {
   const viewBtn = card.querySelector(".view-book-btn");
   const chunksEl = card.querySelector(".book-chunks");
   const statusEl = card.querySelector(".book-card-status");
+  const badgesEl = card.querySelector(".book-badges");
   viewBtn.addEventListener("click", async () => {
     if (!chunksEl.classList.contains("hidden")) {
       chunksEl.classList.add("hidden");
       viewBtn.textContent = "View pages";
+      viewBtn.setAttribute("aria-expanded", "false");
       return;
     }
     viewBtn.textContent = "Loading…";
@@ -1039,8 +2531,9 @@ function renderBookCard(book) {
       renderChunks(chunksEl, data.chunks);
       chunksEl.classList.remove("hidden");
       viewBtn.textContent = "Hide pages";
+      viewBtn.setAttribute("aria-expanded", "true");
     } catch (err) {
-      chunksEl.innerHTML = `<p class="status">Error: ${err.message}</p>`;
+      chunksEl.innerHTML = `<p class="status">Error: ${escapeHtml(err.message)}</p>`;
       chunksEl.classList.remove("hidden");
       viewBtn.textContent = "View pages";
     }
@@ -1051,13 +2544,9 @@ function renderBookCard(book) {
   card.addEventListener("chunk-review-changed", (e) => {
     book.needs_review_count = Math.max(0, (book.needs_review_count || 0) + e.detail.delta);
     card.classList.toggle("needs-review", Boolean(book.needs_review_count));
-    const metaEl = card.querySelector(".chunk-meta");
-    metaEl.querySelector(".badge-needs-review")?.remove();
-    if (book.needs_review_count) {
-      metaEl.insertAdjacentHTML("beforeend",
-        `<span class="badge badge-needs-review">${book.needs_review_count} page(s) need review</span>`);
-    }
+    badgesEl.innerHTML = bookBadgesHtml(book);
     syncDocxExportButton(docxBtn, book);
+    renderLibraryCounts();
   });
   docxBtn.addEventListener("click", async () => {
     // Fetched first rather than a plain download link, so a refusal (the
@@ -1090,9 +2579,11 @@ function renderBookCard(book) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to update");
       book.ready_for_publish = data.ready_for_publish;
-      publishBtn.textContent = book.ready_for_publish ? "✓ Ready for publish" : "☆ Mark ready for publish";
-      publishBtn.classList.toggle("ghost", !book.ready_for_publish);
+      publishBtn.textContent = publishButtonLabel(book);
+      publishBtn.classList.toggle("is-ready", Boolean(book.ready_for_publish));
+      publishBtn.setAttribute("aria-pressed", book.ready_for_publish ? "true" : "false");
       syncDocxExportButton(docxBtn, book);
+      renderLibraryCounts();
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
     } finally {
@@ -1102,7 +2593,7 @@ function renderBookCard(book) {
 
   const deleteBtn = card.querySelector(".delete-book-btn");
   deleteBtn.addEventListener("click", async () => {
-    if (!confirm(`Delete "${book.source_filename}" and all ${book.total_pages} page(s)? This can't be undone.`)) {
+    if (!confirm(`Delete "${book.source_filename}" and all ${plural(book.total_pages, "page")}? This can't be undone.`)) {
       return;
     }
     deleteBtn.disabled = true;
@@ -1111,6 +2602,11 @@ function renderBookCard(book) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to delete");
       card.remove();
+      libraryBooks = libraryBooks.filter((b) => b.id !== book.id);
+      bookCards.delete(book.id);
+      renderLibraryCounts();
+      renderCategoryOptions(libraryBooks);
+      showToast(`Deleted ${book.source_filename}`);
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
       deleteBtn.disabled = false;
@@ -1123,7 +2619,7 @@ function renderBookCard(book) {
       resumeBtn.disabled = true;
       resumeBtn.textContent = "Resuming…";
       try {
-        await resumeReview(book.id);
+        await resumeReview(book.id, book.source_filename);
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
         resumeBtn.disabled = false;
@@ -1141,14 +2637,6 @@ const LABEL_VALUE_OPTIONS = {
   "media type": ["book", "audio", "video", "notes"],
   "content": ["dhamma talk", "QnA", "book by monk"],
 };
-
-function renderLabelChips(labels) {
-  return Object.entries(labels || {}).map(([key, value]) =>
-    `<span class="label-chip">${escapeHtml(key)}: ${escapeHtml(value)} ` +
-    `<button class="label-remove-btn" type="button" data-key="${escapeHtml(key)}" ` +
-    `aria-label="Remove ${escapeHtml(key)} label">&times;</button></span>`
-  ).join("");
-}
 
 function wireLabelControls(card, book, statusEl) {
   const chipsEl = card.querySelector(".label-chips");
@@ -1214,6 +2702,7 @@ function wireLabelControls(card, book, statusEl) {
       book.labels = data.labels;
       chipsEl.innerHTML = renderLabelChips(book.labels);
       formEl.classList.add("hidden");
+      showToast(`Label “${key}” saved`);
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
     } finally {
@@ -1232,6 +2721,7 @@ function wireLabelControls(card, book, statusEl) {
       if (!res.ok) throw new Error(data.detail || "Failed to remove label");
       book.labels = data.labels;
       chipsEl.innerHTML = renderLabelChips(book.labels);
+      showToast(`Label “${key}” removed`);
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
     }
@@ -1246,22 +2736,44 @@ const outputModeGenerativeRadio = document.getElementById("output-mode-generativ
 const generativeModeRow = document.getElementById("generative-mode-row");
 const generativeModeHint = document.getElementById("generative-mode-hint");
 const generativeModeRadios = document.querySelectorAll('input[name="generative-mode"]');
+const chatInput = document.getElementById("chat-input");
+const chatBtn = document.getElementById("chat-btn");
+const chatProviderSelect = document.getElementById("chat-provider-select");
+const chatModelSelect = document.getElementById("chat-model-select");
+const chatModelCustom = document.getElementById("chat-model-custom");
+const chatModelHint = document.getElementById("chat-model-hint");
+const chatJob = makeJobView("chat");
+let chatResultText = "";  // what Copy and Download give: the markdown, or a video's script
+let chatResultFileName = "result.md";
 
 const GENERATIVE_MODE_HINTS = {
   text: "Generates new material around the matching content - quoting it exactly, adding new connective narration around it.",
   flow: "Same as Text, but specifically links the same topic across different source books into one continuous flow.",
-  image: "Generates one illustrative image inspired by the matching content - always uses the OpenAI key regardless of the text model above (Anthropic has no image-generation API).",
+  image: "Generates one illustrative image inspired by the matching content, with OpenAI's image model - it always uses the OpenAI key (Anthropic has no image-generation API).",
   video: "Writes a short narration script, generates one image, and assembles a narrated vertical (TikTok-style) video - needs an Azure Speech key/region in the API Keys panel on top of a text-model key.",
 };
 
+function currentGenerativeMode() {
+  const checked = document.querySelector('input[name="generative-mode"]:checked');
+  return (checked && checked.value) || "text";
+}
+
+// What the footer offers follows what's being made: copy-paste calls no
+// model at all, an image is always drawn by OpenAI's image model, and text,
+// a cross-book flow or a video's script are written by the model picked
+// here. The button says which it'll do.
 function syncOutputModeUI() {
   const isGenerative = outputModeGenerativeRadio.checked;
+  const mode = isGenerative ? currentGenerativeMode() : null;
   generativeModeRow.classList.toggle("hidden", !isGenerative);
   generativeModeHint.classList.toggle("hidden", !isGenerative);
-  if (isGenerative) {
-    const mode = document.querySelector('input[name="generative-mode"]:checked').value;
-    generativeModeHint.textContent = GENERATIVE_MODE_HINTS[mode];
-  }
+  if (isGenerative) generativeModeHint.textContent = GENERATIVE_MODE_HINTS[mode] || "";
+  document.getElementById("chat-model-field").classList.toggle("hidden", !isGenerative || mode === "image");
+  const footerHint = document.getElementById("chat-footer-hint");
+  footerHint.textContent = isGenerative ? "" : "No model is used - the matching passages are listed exactly as stored.";
+  footerHint.classList.toggle("hidden", !footerHint.textContent);
+  chatBtn.textContent = !isGenerative ? "Collect passages"
+    : ({ image: "Create image", video: "Create video" }[mode] || "Generate");
 }
 
 outputModeCopyPasteRadio.addEventListener("change", syncOutputModeUI);
@@ -1269,9 +2781,122 @@ outputModeGenerativeRadio.addEventListener("change", syncOutputModeUI);
 generativeModeRadios.forEach((r) => r.addEventListener("change", syncOutputModeUI));
 syncOutputModeUI();
 
-document.getElementById("chat-btn").addEventListener("click", async () => {
-  const instruction = document.getElementById("chat-input").value.trim();
+// --- The model that writes it: provider and model from the same catalog as
+// the Data Store form, remembered per provider separately from that form's
+// choice (reading pages and writing text can want different models). ---
+const LS_TEXT_MODEL_PREFIX = "ajandb_text_model_";
+
+function renderChatModelOptions() {
+  const provider = chatProviderSelect.value || (modelCatalog.providers[0] || {}).id || "anthropic";
+  const entries = modelCatalog.models[provider] || [];
+  let remembered = storage ? storage.getItem(LS_TEXT_MODEL_PREFIX + provider) : null;
+  if (remembered && isRetiringModel(remembered)) {
+    storage.removeItem(LS_TEXT_MODEL_PREFIX + provider);
+    remembered = null;
+  }
+  fillModelOptions(chatModelSelect, entries);
+  if (remembered && entries.some((e) => e.id === remembered)) {
+    chatModelSelect.value = remembered;
+  } else if (remembered) {
+    chatModelSelect.value = CUSTOM_MODEL;
+    chatModelCustom.value = remembered;
+  } else {
+    chatModelSelect.value = modelCatalog.defaults[provider] || (entries[0] && entries[0].id) || CUSTOM_MODEL;
+  }
+  chatModelCustom.classList.toggle("hidden", chatModelSelect.value !== CUSTOM_MODEL);
+  renderChatModelHint();
+}
+
+// The model id to send, or "" for the provider's default.
+function chatModelId() {
+  const chosen = chatModelSelect.value === CUSTOM_MODEL ? chatModelCustom.value : chatModelSelect.value;
+  return (chosen || "").trim();
+}
+
+// The catalog's descriptions are about reading scanned pages, so only the
+// price part of one ("$4 / $20") is shown here.
+function renderChatModelHint() {
+  if (chatModelSelect.value === CUSTOM_MODEL) {
+    const typed = chatModelId();
+    chatModelHint.textContent = isRetiringModel(typed)
+      ? `${typed} is being shut down by its provider - pick a current model from the list.`
+      : "Any model id the provider's API accepts - it's passed through unchanged.";
+    return;
+  }
+  const entry = (modelCatalog.models[chatProviderSelect.value] || []).find((e) => e.id === chatModelSelect.value);
+  const price = entry && /\$\d+(?:\.\d+)?\s*\/\s*\$\d+(?:\.\d+)?/.exec(entry.description || "");
+  chatModelHint.textContent = price ? `${price[0]} per million tokens in / out.` : "";
+}
+
+function rememberChatModel() {
+  if (!storage) return;
+  const key = LS_TEXT_MODEL_PREFIX + (chatProviderSelect.value || "anthropic");
+  const id = chatModelId();
+  if (id) storage.setItem(key, id);
+  else storage.removeItem(key);
+}
+
+chatProviderSelect.addEventListener("change", renderChatModelOptions);
+chatModelSelect.addEventListener("change", () => {
+  chatModelCustom.classList.toggle("hidden", chatModelSelect.value !== CUSTOM_MODEL);
+  if (chatModelSelect.value === CUSTOM_MODEL) chatModelCustom.focus();
+  rememberChatModel();
+  renderChatModelHint();
+});
+chatModelCustom.addEventListener("input", () => {
+  rememberChatModel();
+  renderChatModelHint();
+});
+
+chatInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    chatBtn.click();
+  }
+});
+
+// "patience with children" -> "patience-with-children.md"
+function resultFileName(instruction, ext) {
+  const slug = instruction.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  return `${slug || "result"}.${ext}`;
+}
+
+function renderSources(sources) {
+  const el = document.getElementById("chat-sources");
+  el.innerHTML = sources.length
+    ? `<p class="section-label">Sources</p><ul>${sources.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ul>`
+    : "";
+  el.classList.toggle("hidden", !sources.length);
+}
+
+document.getElementById("chat-copy-btn").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(chatResultText);
+  } catch {
+    // No clipboard access (an http:// tunnel, an old browser): the
+    // selection-based copy still works there.
+    const scratch = document.createElement("textarea");
+    scratch.value = chatResultText;
+    document.body.appendChild(scratch);
+    scratch.select();
+    document.execCommand("copy");
+    scratch.remove();
+  }
+  showToast("Copied");
+});
+
+document.getElementById("chat-download-btn").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([chatResultText], { type: "text/markdown;charset=utf-8" }));
+  link.download = chatResultFileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
+
+chatBtn.addEventListener("click", async () => {
+  const instruction = chatInput.value.trim();
   const status = document.getElementById("chat-status");
+  const resultCard = document.getElementById("chat-result");
   const output = document.getElementById("chat-output");
   const imageResult = document.getElementById("chat-image-result");
   const imageEl = document.getElementById("chat-image-el");
@@ -1279,23 +2904,32 @@ document.getElementById("chat-btn").addEventListener("click", async () => {
   const videoResult = document.getElementById("chat-video-result");
   const videoEl = document.getElementById("chat-video-el");
   const videoScriptEl = document.getElementById("chat-video-script");
-  if (!instruction) return;
+  if (!instruction) {
+    status.textContent = "Describe a topic first.";
+    chatInput.focus();
+    return;
+  }
 
   const outputMode = outputModeGenerativeRadio.checked ? "generative" : "copy_paste";
-  const generativeMode = outputMode === "generative"
-    ? document.querySelector('input[name="generative-mode"]:checked').value
-    : null;
-  const provider = document.getElementById("chat-provider-select").value;
+  const generativeMode = outputMode === "generative" ? currentGenerativeMode() : null;
+  const usesTextModel = outputMode === "generative" && generativeMode !== "image";
+  const provider = chatProviderSelect.value;
+  const model = usesTextModel ? chatModelId() : "";
+  const writer = modelDisplayName(provider, model) || providerDisplayName(provider);
 
+  resultCard.classList.add("hidden");
   output.classList.add("hidden");
   imageResult.classList.add("hidden");
   videoResult.classList.add("hidden");
-  output.textContent = "";
+  output.innerHTML = "";
+  chatResultText = "";
   renderConsole([], "chat-console");
-
-  const chatBtn = document.getElementById("chat-btn");
+  status.textContent = "";
   chatBtn.disabled = true;
-  status.textContent = outputMode === "copy_paste" ? "Retrieving…" : "Generating…";
+  chatJob.start(
+    outputMode === "copy_paste" ? `Collecting passages about “${instruction}”`
+      : ({ image: "Creating an image", video: "Creating a short video" }[generativeMode] || `Writing with ${writer}`),
+    "Finding the matching pages…");
 
   try {
     const res = await fetch("/api/generate", {
@@ -1303,6 +2937,7 @@ document.getElementById("chat-btn").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         instruction, output_mode: outputMode, generative_mode: generativeMode, provider,
+        ...(model ? { model } : {}),
         ...currentApiKeys(), ...currentAzureKeys(),
       }),
     });
@@ -1316,41 +2951,52 @@ document.getElementById("chat-btn").addEventListener("click", async () => {
       const pollData = await pollRes.json();
       if (!pollRes.ok) throw new Error(pollData.detail || "Generation failed");
       renderConsole(pollData.log, "chat-console");
+      const latest = (pollData.log || []).slice(-1)[0];
+      chatJob.update(pollData.log, latest ? latest.replace(/\.{3}$/, "…") : "");
       if (pollData.status === "processing") continue;
 
-      const sourceNote = pollData.sources && pollData.sources.length
-        ? `using ${pollData.sources.length} source(s): ${pollData.sources.join(", ")}`
-        : "with no matching sources";
+      const sources = pollData.sources || [];
+      const took = chatJob.elapsed();
+      chatJob.hide();
+      const answeredBy = usesTextModel ? modelDisplayName(provider, pollData.model || model) || writer : "";
+      document.getElementById("chat-result-title").textContent = outputMode === "copy_paste" ? "Matching passages"
+        : ({ flow: "Linked across books", image: "Generated image", video: "Generated video" }[generativeMode] || "Generated text");
+      document.getElementById("chat-result-meta").textContent = [
+        sources.length ? `from ${plural(sources.length, "source")}` : "no matching sources",
+        answeredBy ? `written by ${answeredBy}` : "",
+        took,
+      ].filter(Boolean).join(" · ");
+      renderSources(sources);
 
       if (pollData.kind === "text") {
-        status.textContent = `Generated ${sourceNote}.`;
-        output.textContent = pollData.markdown;
+        chatResultText = pollData.markdown;
+        chatResultFileName = resultFileName(instruction, "md");
+        output.innerHTML = renderMarkdownBlocks(pollData.markdown);
         output.classList.remove("hidden");
       } else if (pollData.kind === "image") {
-        status.textContent = `Generated ${sourceNote}.`;
         imageEl.src = pollData.image_url;
         imagePromptEl.textContent = `Prompt: ${pollData.prompt}`;
         imageResult.classList.remove("hidden");
       } else if (pollData.kind === "video") {
-        status.textContent = `Generated ${sourceNote}.`;
+        chatResultText = pollData.script;
+        chatResultFileName = resultFileName(instruction, "txt");
         videoEl.src = pollData.video_url;
         videoScriptEl.textContent = pollData.script;
         videoResult.classList.remove("hidden");
       }
+      document.getElementById("chat-result-actions").classList.toggle("hidden", !chatResultText);
+      document.getElementById("chat-download-btn").textContent =
+        pollData.kind === "video" ? "Download script" : "Download .md";
+      resultCard.classList.remove("hidden");
+      resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
       break;
     }
   } catch (err) {
-    status.textContent = `Error: ${err.message}`;
+    chatJob.finish({ state: "error", title: "Couldn't create it", meta: err.message });
   } finally {
     chatBtn.disabled = false;
   }
 });
-
-function escapeHtml(s) {
-  const div = document.createElement("div");
-  div.textContent = s;
-  return div.innerHTML;
-}
 
 // --- QnA: handwritten question slips (see backend/qna.py) ---
 // Upload runs as a background job (same poll pattern as Data Store uploads);
@@ -1378,6 +3024,53 @@ let qnaPageId = null;       // the page shown in the review panel
 let qnaShowFullPage = false;
 let qnaTypos = [];          // Thai spelling flags for the shown page (text + clean), from the backend
 
+// Unsaved edits, by page id: {documentId, values: {text, clean, fixes, notes}}.
+// Updated on every edit, so nothing that re-renders the review panel -
+// moving between pages, toggling the image, a background job finishing and
+// refreshing the document - can discard a correction that hasn't been saved
+// yet. An entry is dropped as soon as the editor matches the saved page again.
+const qnaDrafts = new Map();
+const QNA_FIELD_NAMES = ["text", "clean", "fixes", "notes"];
+
+function qnaSavedValues(page) {
+  return Object.fromEntries(QNA_FIELD_NAMES.map((n) => [n, page[n] || ""]));
+}
+
+function qnaEditorValues() {
+  return Object.fromEntries(QNA_FIELD_NAMES.map((n) => [n, qnaFields[n].value]));
+}
+
+function qnaSameValues(a, b) {
+  return QNA_FIELD_NAMES.every((n) => a[n] === b[n]);
+}
+
+// Records (or clears) the shown page's draft from the editor's current contents.
+function captureQnaDraft() {
+  if (!qnaDoc || qnaPageId === null || qnaFields.text.disabled) return;
+  const page = qnaDoc.pages.find((p) => p.id === qnaPageId);
+  if (!page) return;
+  const values = qnaEditorValues();
+  const hadDraft = qnaDrafts.has(page.id);
+  if (qnaSameValues(values, qnaSavedValues(page))) qnaDrafts.delete(page.id);
+  else qnaDrafts.set(page.id, { documentId: qnaDoc.id, values });
+  if (hadDraft !== qnaDrafts.has(page.id)) {
+    renderQnaPageInfo(page);
+    renderQnaPageOptions();
+  }
+}
+
+function clearQnaDraftsForDocument(documentId) {
+  for (const [pageId, draft] of qnaDrafts) {
+    if (draft.documentId === documentId) qnaDrafts.delete(pageId);
+  }
+}
+
+window.addEventListener("beforeunload", (e) => {
+  if (!qnaDrafts.size) return;
+  e.preventDefault();
+  e.returnValue = "";  // asks "Leave site? Changes you made may not be saved."
+});
+
 function qnaVisiblePages() {
   if (!qnaDoc) return [];
   return qnaDoc.pages.filter((p) => !qnaOnlyReview.checked || p.status === "review" || p.id === qnaPageId);
@@ -1388,7 +3081,7 @@ async function loadQnaDocuments() {
   const resp = await fetch("/api/qna/documents");
   const docs = await resp.json();
   if (!docs.length) {
-    list.innerHTML = '<p class="hint">No QnA documents yet - upload a PDF above.</p>';
+    list.innerHTML = '<p class="empty-state">No QnA documents yet - upload a PDF of scanned slips above.</p>';
     return;
   }
   list.innerHTML = "";
@@ -1396,35 +3089,62 @@ async function loadQnaDocuments() {
     const card = document.createElement("div");
     card.className = "book-card";
     const unfinished = doc.pending + doc.error;
+    const donePct = doc.total_pages ? Math.round((doc.done / doc.total_pages) * 100) : 0;
+    // Badge colours carry the meaning: amber = still to check, green = done,
+    // red only for pages that actually failed. The bar shows how far the
+    // checking has got.
     card.innerHTML = `
-      <div class="chunk-meta">
-        <strong>${escapeHtml(doc.source_filename)}</strong>
-        <span class="badge">${doc.total_pages} pages</span>
-        <span class="badge">📝 ${doc.review} to review</span>
-        <span class="badge">✅ ${doc.done} done</span>
-        ${doc.pending ? `<span class="badge">⏳ ${doc.pending} waiting</span>` : ""}
-        ${doc.error ? `<span class="badge">⚠️ ${doc.error} failed</span>` : ""}
-      </div>
-      <div class="row">
-        <button type="button" data-action="open">Review</button>
-        <a class="ghost" href="/api/qna/documents/${doc.id}/export?format=csv" download>Export CSV</a>
-        <a class="ghost" href="/api/qna/documents/${doc.id}/export?format=docx" download>Export Word</a>
-        ${unfinished ? '<button type="button" class="ghost" data-action="retry">Retry waiting/failed pages</button>' : ""}
-        <button type="button" class="danger" data-action="delete">Delete</button>
+      <div class="book-head">
+        <span class="file-badge file-badge-pdf" aria-hidden="true">PDF</span>
+        <div class="book-info">
+          <div class="book-title">${escapeHtml(doc.source_filename)}</div>
+          <div class="chunk-meta book-meta">
+            <span>${plural(doc.total_pages, "page")}</span>
+            <span class="doc-progress">
+              <span class="progress progress-sm"><span class="progress-bar" style="width: ${donePct}%"></span></span>
+              ${doc.done} of ${doc.total_pages} checked
+            </span>
+            ${doc.review ? `<span class="badge badge-warn">${doc.review} to review</span>` : ""}
+            ${doc.pending ? `<span class="badge">${doc.pending} waiting</span>` : ""}
+            ${doc.error ? `<span class="badge badge-danger">${doc.error} failed</span>` : ""}
+          </div>
+        </div>
+        <div class="book-actions">
+          <button type="button" class="btn-sm" data-action="open">${doc.review ? "Review" : "Open"}</button>
+          <details class="menu">
+            <summary class="btn ghost btn-sm">Export</summary>
+            <div class="menu-items menu-right">
+              <a href="/api/qna/documents/${doc.id}/export?format=csv" download>Spreadsheet (.csv)</a>
+              <a href="/api/qna/documents/${doc.id}/export?format=docx" download>Word (.docx)</a>
+            </div>
+          </details>
+          ${unfinished ? '<button type="button" class="ghost btn-sm" data-action="retry">Retry waiting/failed pages</button>' : ""}
+          <details class="menu more-menu">
+            <summary class="btn ghost btn-sm icon-btn" title="More actions" aria-label="More actions for ${escapeHtml(doc.source_filename)}">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg>
+            </summary>
+            <div class="menu-items menu-right">
+              <button type="button" class="menu-danger" data-action="delete">Delete document…</button>
+            </div>
+          </details>
+        </div>
       </div>`;
     card.querySelector('[data-action="open"]').addEventListener("click", () => openQnaDocument(doc.id));
     card.querySelector('[data-action="delete"]').addEventListener("click", async () => {
       if (!confirm(`Delete ${doc.source_filename} and all its transcriptions and reviews?`)) return;
       await fetch(`/api/qna/documents/${doc.id}`, { method: "DELETE" });
+      clearQnaDraftsForDocument(doc.id);
       if (qnaDoc && qnaDoc.id === doc.id) {
         qnaDoc = null;
         document.getElementById("qna-review-panel").classList.add("hidden");
       }
+      showToast(`Deleted ${doc.source_filename}`);
       loadQnaDocuments();
     });
     const retryBtn = card.querySelector('[data-action="retry"]');
     if (retryBtn) {
       retryBtn.addEventListener("click", async () => {
+        retryBtn.disabled = true;  // the server also refuses a second job for one document
         const resp = await fetch(`/api/qna/documents/${doc.id}/transcribe`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1433,59 +3153,95 @@ async function loadQnaDocuments() {
         const body = await resp.json();
         if (!resp.ok) {
           document.getElementById("qna-status").textContent = body.detail || "Could not start.";
+          retryBtn.disabled = false;
           return;
         }
-        pollQnaJob(body.job_id, doc.id);
+        // already_running: this document's existing job is followed instead.
+        if (!qnaPolledJobs.has(body.job_id)) pollQnaJob(body.job_id, doc.id, doc.source_filename);
       });
     }
     list.appendChild(card);
   }
 }
 
-async function pollQnaJob(jobId, documentId) {
-  const status = document.getElementById("qna-status");
-  status.textContent = "Transcribing...";
-  for (;;) {
-    const resp = await fetch(`/api/qna/jobs/${jobId}`);
-    const body = await resp.json();
-    if (!resp.ok) {
-      status.textContent = body.detail || "Transcription failed.";
-      break;
+const qnaPolledJobs = new Set();  // job ids this tab is already polling
+const qnaJob = makeJobView("qna");
+
+async function pollQnaJob(jobId, documentId, name = "") {
+  qnaJob.start(name ? `Transcribing ${name}` : "Transcribing the slips", "Claude is reading the pages…");
+  document.getElementById("qna-status").textContent = "";
+  qnaPolledJobs.add(jobId);
+  try {
+    for (;;) {
+      const resp = await fetch(`/api/qna/jobs/${jobId}`);
+      const body = await resp.json();
+      if (!resp.ok) {
+        qnaJob.finish({ state: "error", title: "Transcription failed", meta: body.detail || "" });
+        break;
+      }
+      renderConsole(body.log, "qna-console");
+      const read = (body.log || []).filter((line) => /^Page \d+:/.test(line)).length;
+      qnaJob.update(body.log, read ? `${plural(read, "page")} read so far` : "");
+      loadQnaDocuments();
+      if (body.status !== "processing") {
+        qnaJob.finish({
+          state: body.failed && !body.succeeded ? "error" : "done",
+          title: name ? `Transcribed ${name}` : "Transcription finished",
+          meta: `${plural(body.succeeded, "page")} ready to check` +
+            (body.failed ? ` · ${body.failed} failed - retry them from the document's card` : ""),
+          actions: body.succeeded
+            ? [{ label: "Start checking", primary: true, onClick: () => openQnaDocument(documentId) }] : [],
+        });
+        // A refresh, not a re-open: the page being edited keeps its unsaved text.
+        if (qnaDoc && qnaDoc.id === documentId) openQnaDocument(documentId, qnaPageId, { refresh: true });
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
-    renderConsole(body.log, "qna-console");
-    loadQnaDocuments();
-    if (body.status !== "processing") {
-      status.textContent = `Done: ${body.succeeded} page(s) transcribed${body.failed ? `, ${body.failed} failed` : ""}.`;
-      if (qnaDoc && qnaDoc.id === documentId) openQnaDocument(documentId, qnaPageId);
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+  } finally {
+    qnaPolledJobs.delete(jobId);
   }
 }
 
+const qnaFileInput = document.getElementById("qna-file-input");
+const qnaDropzone = setupDropzone({
+  zone: document.getElementById("qna-dropzone"),
+  input: qnaFileInput,
+  badge: document.getElementById("qna-file-badge"),
+  nameEl: document.getElementById("qna-file-name"),
+  metaEl: document.getElementById("qna-file-meta"),
+  clearBtn: document.getElementById("qna-file-clear-btn"),
+  errorEl: document.getElementById("qna-file-error"),
+  accept: ["pdf"],
+  describe: (file) => `${formatBytes(file.size)} · every page is read by Claude`,
+  onChange: () => {},
+});
+
 document.getElementById("qna-upload-btn").addEventListener("click", async () => {
-  const input = document.getElementById("qna-file-input");
+  const file = qnaFileInput.files && qnaFileInput.files[0];
   const status = document.getElementById("qna-status");
-  if (!input.files.length) {
-    status.textContent = "Choose a PDF first.";
+  if (!file) {
+    qnaDropzone.setError("Choose a PDF first - click the box above, or drag a file onto it.");
     return;
   }
   const formData = new FormData();
-  formData.append("file", input.files[0]);
+  formData.append("file", file);
   const key = currentApiKeys().anthropic_api_key;
   if (key) formData.append("anthropic_api_key", key);
   const uploadBtn = document.getElementById("qna-upload-btn");
   uploadBtn.disabled = true;
-  status.textContent = "Uploading...";
+  status.textContent = "";
+  qnaJob.start(`Uploading ${file.name}`);
   try {
     const resp = await fetch("/api/qna/upload", { method: "POST", body: formData });
     const body = await resp.json();
     if (!resp.ok) {
-      status.textContent = body.detail || "Upload failed.";
+      qnaJob.finish({ state: "error", title: `Couldn't upload ${file.name}`, meta: body.detail || "Upload failed." });
       return;
     }
-    input.value = "";
-    await pollQnaJob(body.job_id, body.document_id);
+    qnaFileInput.value = "";
+    qnaDropzone.refresh();
+    await pollQnaJob(body.job_id, body.document_id, file.name);
   } finally {
     uploadBtn.disabled = false;
   }
@@ -1494,15 +3250,29 @@ document.getElementById("qna-upload-btn").addEventListener("click", async () => 
 document.getElementById("qna-refresh-btn").addEventListener("click", loadQnaDocuments);
 document.querySelector('.tab-btn[data-tab="qna"]').addEventListener("click", loadQnaDocuments);
 
-async function openQnaDocument(documentId, pageId = null) {
+// `refresh`: re-fetch the open document's page list (a background job just
+// finished) without disturbing the review panel - no scroll, and the page
+// being edited keeps its cursor and unsaved text.
+async function openQnaDocument(documentId, pageId = null, { refresh = false } = {}) {
   const resp = await fetch(`/api/qna/documents/${documentId}`);
-  qnaDoc = await resp.json();
+  if (!resp.ok) return;
+  const fetched = await resp.json();
+  if (refresh && qnaDoc && qnaDoc.id === documentId && qnaPageId === pageId && qnaDrafts.has(pageId)) {
+    qnaDoc = fetched;
+    const page = qnaDoc.pages.find((p) => p.id === pageId);
+    if (page) {
+      renderQnaPageInfo(page);
+      renderQnaPageOptions();
+      return;
+    }
+  }
+  qnaDoc = fetched;
   document.getElementById("qna-doc-title").textContent = qnaDoc.source_filename;
   document.getElementById("qna-review-panel").classList.remove("hidden");
   const visible = qnaVisiblePages();
   const start = qnaDoc.pages.find((p) => p.id === pageId) || visible[0] || qnaDoc.pages[0];
   showQnaPage(start.id);
-  document.getElementById("qna-review-panel").scrollIntoView({ behavior: "smooth" });
+  if (!refresh) document.getElementById("qna-review-panel").scrollIntoView({ behavior: "smooth" });
 }
 
 function renderQnaPageOptions() {
@@ -1511,11 +3281,30 @@ function renderQnaPageOptions() {
     const option = document.createElement("option");
     option.value = p.id;
     const extra = p.status === "review" ? ` · ${p.confidence} confidence · ${p.unsure} unsure` : "";
-    option.textContent = `Page ${p.page_number} · ${QNA_STATUS_LABELS[p.status]}${extra}`;
+    const unsaved = qnaDrafts.has(p.id) ? " · ✏️ unsaved" : "";
+    option.textContent = `Page ${p.page_number} · ${QNA_STATUS_LABELS[p.status]}${extra}${unsaved}`;
     option.selected = p.id === qnaPageId;
     qnaPageSelect.appendChild(option);
   }
+  renderQnaProgress();
 }
+
+// "1 of 3 pages checked" in the panel's header, from the open document.
+function renderQnaProgress() {
+  if (!qnaDoc) return;
+  const total = qnaDoc.pages.length;
+  const done = qnaDoc.pages.filter((p) => p.status === "done").length;
+  document.getElementById("qna-done-bar").style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+  document.getElementById("qna-done-text").textContent = `${done} of ${plural(total, "page")} checked`;
+}
+
+// Ctrl+Enter anywhere in the panel: mark this page done and go to the next.
+document.getElementById("qna-review-panel").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  const doneBtn = document.getElementById("qna-done-btn");
+  if (!doneBtn.disabled) doneBtn.click();
+});
 
 // Same highlight-overlay editor as the Data Store review (see
 // updateReviewHighlight): red wavy underlines on Thai words the dictionary
@@ -1546,21 +3335,38 @@ async function loadQnaTypos(pageId) {
   renderQnaHighlights();
 }
 
-function showQnaPage(pageId) {
-  qnaPageId = pageId;
-  const page = qnaDoc.pages.find((p) => p.id === pageId);
+function renderQnaImage() {
+  const page = qnaDoc && qnaDoc.pages.find((p) => p.id === qnaPageId);
+  if (!page) return;
   qnaImage.src = `/api/qna/images/${qnaDoc.id}/${page.page_number}?kind=${qnaShowFullPage ? "full" : "crop"}`;
-  for (const [name, el] of Object.entries(qnaFields)) {
-    el.value = page[name] || "";
-    el.disabled = page.status === "pending" || page.status === "error";
-  }
+}
+
+function renderQnaPageInfo(page) {
   const info = {
     pending: "Not transcribed yet - it's still running, or use 'Retry waiting/failed pages'.",
     error: `Transcription failed: ${page.error || "unknown error"} - use 'Retry waiting/failed pages'.`,
     review: `To review · ${page.confidence} confidence · ${page.unsure} unsure word(s)`,
     done: `Done${page.reviewed_at ? ` · checked ${new Date(page.reviewed_at).toLocaleString()}` : ""}`,
   }[page.status];
-  document.getElementById("qna-page-info").textContent = `Page ${page.page_number} of ${qnaDoc.total_pages} · ${info}`;
+  const unsaved = qnaDrafts.has(page.id) ? " · ✏️ unsaved changes" : "";
+  document.getElementById("qna-page-info").textContent =
+    `Page ${page.page_number} of ${qnaDoc.total_pages} · ${info}${unsaved}`;
+}
+
+// Loads `pageId` into the review panel - its unsaved draft if it has one,
+// otherwise its saved text.
+function showQnaPage(pageId) {
+  qnaPageId = pageId;
+  const page = qnaDoc.pages.find((p) => p.id === pageId);
+  renderQnaImage();
+  const editable = page.status !== "pending" && page.status !== "error";
+  const draft = editable ? qnaDrafts.get(page.id) : null;
+  const values = draft ? draft.values : qnaSavedValues(page);
+  for (const [name, el] of Object.entries(qnaFields)) {
+    el.value = values[name];
+    el.disabled = !editable;
+  }
+  renderQnaPageInfo(page);
   document.getElementById("qna-done-btn").disabled = qnaFields.text.disabled;
   document.getElementById("qna-save-btn").disabled = qnaFields.text.disabled;
   document.getElementById("qna-save-status").textContent = "";
@@ -1579,27 +3385,36 @@ function moveQnaPage(step) {
 
 async function saveQnaPage(status) {
   const saveStatus = document.getElementById("qna-save-status");
-  const resp = await fetch(`/api/qna/pages/${qnaPageId}`, {
+  const pageId = qnaPageId;
+  const resp = await fetch(`/api/qna/pages/${pageId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text: qnaFields.text.value, clean: qnaFields.clean.value,
-      fixes: qnaFields.fixes.value, notes: qnaFields.notes.value, status,
-    }),
+    body: JSON.stringify({ ...qnaEditorValues(), status }),
   });
   const body = await resp.json();
   if (!resp.ok) {
-    saveStatus.textContent = body.detail || "Save failed.";
+    saveStatus.textContent = body.detail || "Save failed.";  // the draft is kept
     return false;
   }
   qnaDoc.pages = qnaDoc.pages.map((p) => (p.id === body.id ? body : p));
-  qnaTypos = body.typos || [];
-  renderQnaHighlights();
-  saveStatus.textContent = "Saved.";
+  // Drop the draft only if it's exactly what was just saved - anything typed
+  // while the request was in flight stays a draft.
+  const draft = qnaDrafts.get(body.id);
+  if (draft && qnaSameValues(draft.values, qnaSavedValues(body))) qnaDrafts.delete(body.id);
+  if (qnaPageId === pageId) {
+    qnaTypos = body.typos || [];
+    renderQnaHighlights();
+    renderQnaPageInfo(body);
+    renderQnaPageOptions();
+    saveStatus.textContent = "Saved.";
+  }
   loadQnaDocuments();
   return true;
 }
 
+for (const name of QNA_FIELD_NAMES) {
+  qnaFields[name].addEventListener("input", captureQnaDraft);
+}
 for (const name of ["text", "clean"]) {
   qnaFields[name].addEventListener("input", renderQnaHighlights);
   qnaFields[name].addEventListener("scroll", () => {
@@ -1617,6 +3432,7 @@ for (const name of ["text", "clean"]) {
       for (const field of [qnaFields.text, qnaFields.clean]) {
         field.value = field.value.split(typoEntry.word).join(suggestion);
       }
+      captureQnaDraft();  // a programmatic edit fires no input event
       renderQnaHighlights();
     });
   });
@@ -1628,7 +3444,7 @@ document.getElementById("qna-next-btn").addEventListener("click", () => moveQnaP
 qnaImageToggle.addEventListener("click", () => {
   qnaShowFullPage = !qnaShowFullPage;
   qnaImageToggle.textContent = qnaShowFullPage ? "Show handwriting only" : "Show full page";
-  showQnaPage(qnaPageId);
+  renderQnaImage();  // only the image changes - the editor keeps whatever is being typed
 });
 document.getElementById("qna-save-btn").addEventListener("click", () => saveQnaPage("review"));
 document.getElementById("qna-done-btn").addEventListener("click", async () => {
@@ -1644,3 +3460,17 @@ document.getElementById("qna-done-btn").addEventListener("click", async () => {
     document.getElementById("qna-save-status").textContent = "Saved - no more pages to review.";
   }
 });
+
+// Open the tab the address names (#search), else the one used last. Runs
+// last of all, once every tab's own click handlers (QnA's list refresh) are
+// wired up.
+{
+  const fromHash = typeof location !== "undefined" ? tabFromHash(location.hash) : null;
+  const remembered = storage ? storage.getItem(LS_TAB) : null;
+  const initial = fromHash || (remembered && TAB_HASH[remembered] ? remembered : null);
+  if (initial && initial !== "upload") showTab(initial);
+  window.addEventListener("hashchange", () => {
+    const tab = tabFromHash(location.hash);
+    if (tab) showTab(tab);
+  });
+}

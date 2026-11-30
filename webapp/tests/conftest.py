@@ -5,7 +5,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from backend import content_studio, convert, originals, qna, sources, tts
+from backend import content_studio, convert, db, originals, qna, sources, tts
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_database(tmp_path, monkeypatch):
+    """A safety net under the per-test get_connection patches: any code path
+    that opens the default database without one (book_identity.claim() runs
+    at the very start of a review session, for instance) gets a throwaway
+    file instead of the real webapp/data/ajandb.sqlite3."""
+    monkeypatch.setattr(db, "DEFAULT_DB_PATH", str(tmp_path / "default.sqlite3"))
 
 
 @pytest.fixture(autouse=True)

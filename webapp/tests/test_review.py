@@ -136,6 +136,24 @@ def test_page_with_flagged_content_reports_flagged_snippets(tmp_path):
     assert all(s in page3["markdown"] for s in page3["flagged_snippets"])
 
 
+def test_review_pages_carry_per_span_confidence(tmp_path):
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha")
+    assert started["page"]["confidence_spans"] == []  # page 1 is all born-digital text
+    session_id = started["session_id"]
+    review.approve(session_id)
+    page3 = review.approve(session_id)["page"]  # scanned, so OCR'd - every span scored
+    assert isinstance(page3["confidence_spans"], list)
+    for span in page3["confidence_spans"]:
+        assert span["text"] in page3["markdown"]
+        if span["kind"] in ("handwriting", "uncertain"):
+            assert span["confidence"] is None  # kept as an image - nothing to score
+        else:
+            assert span["kind"] == "text" and 0 <= span["confidence"] < 100
+        if span["box"] is not None:
+            x0, y0, x1, y1 = span["box"]
+            assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+
+
 def test_explicit_category_is_used_for_every_page(tmp_path):
     started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Field Notes")
     session_id = started["session_id"]
@@ -271,6 +289,7 @@ def test_verify_second_opinion_returns_diff_against_pending_page(tmp_path, monke
     result = review.verify_second_opinion(session_id, provider="openai", api_key="fake-key")
 
     assert result["provider"] == "openai"
+    assert result["model"] == review.vision_ocr.DEFAULT_MODEL_BY_PROVIDER["openai"]  # none chosen: the default
     assert result["original_markdown"] == original_markdown
     assert "NOTES" in result["second_markdown"]
     assert 0 < result["agreement_ratio"] < 100
@@ -280,6 +299,41 @@ def test_verify_second_opinion_returns_diff_against_pending_page(tmp_path, monke
     # doesn't touch approve/skip state - the session is untouched, still on page 1
     assert review._get_session(session_id)["current_index"] == 0
     assert review._get_session(session_id)["pending"] is not None
+
+
+def test_verify_second_opinion_asks_the_chosen_model(tmp_path, monkeypatch):
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha")
+    assert started["converted_with"] == {"engine": "classical", "provider": None, "model": None}
+    asked = []
+
+    def fake_pdf_to_markdown_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200):
+        asked.append((provider, model))
+        return [{"page_number": 1, "markdown": "second opinion", "confidence": 90.0,
+                  "needs_review": False, "flagged_snippets": []}]
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
+    result = review.verify_second_opinion(
+        started["session_id"], provider="anthropic", model="claude-sonnet-5-5", api_key="k")
+
+    assert asked == [("anthropic", "claude-sonnet-5-5")]
+    assert (result["provider"], result["model"]) == ("anthropic", "claude-sonnet-5-5")
+    assert "against anthropic (claude-sonnet-5-5)" in " ".join(result["log"])
+
+
+def test_start_reports_the_model_that_converts_the_book(tmp_path, monkeypatch):
+    def fake_pdf_to_markdown_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200):
+        return [{"page_number": 1, "markdown": "vision text", "confidence": 90.0,
+                  "needs_review": False, "flagged_snippets": []}]
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
+    chosen = review.start(_session_pdf(tmp_path, "a.pdf"), "a.pdf", engine="vision",
+                          provider="anthropic", model="claude-haiku-5-5", api_key="k")
+    assert chosen["converted_with"] == {"engine": "vision", "provider": "anthropic", "model": "claude-haiku-5-5"}
+
+    defaulted = review.start(_session_pdf(tmp_path, "b.pdf"), "b.pdf", engine="vision", api_key="k")
+    assert defaulted["converted_with"] == {
+        "engine": "vision", "provider": review.vision_ocr.DEFAULT_PROVIDER,
+        "model": review.vision_ocr.DEFAULT_MODEL_BY_PROVIDER[review.vision_ocr.DEFAULT_PROVIDER]}
 
 
 def test_verify_second_opinion_raises_when_no_page_pending(tmp_path):
@@ -459,12 +513,45 @@ def test_openai_logprob_check_flags_low_confidence_span(tmp_path, monkeypatch):
 
     monkeypatch.setattr(review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
 
+    # A GPT-4o-family model: only that (older, non-reasoning) family returns
+    # token probabilities - see the next test for the current models.
     started = review.start(_session_pdf(tmp_path), "book.pdf", engine="vision",
-                            provider="openai", api_key="fake-openai-key", auto_validate=True)
+                            provider="openai", model="gpt-4o", api_key="fake-openai-key",
+                            auto_validate=True)
     page = started["page"]
 
     assert "garbled region" in page["flagged_snippets"]
     assert page["needs_review"] is True
+
+
+def test_openai_logprob_check_is_skipped_for_current_reasoning_models(tmp_path, monkeypatch):
+    """OpenAI's current models (GPT-6.x - reasoning models) don't return
+    token log-probabilities, so the check would only fail: it isn't sent."""
+    from pipeline import ocr as pdf_ocr
+    from pipeline import vision_ocr
+
+    monkeypatch.setattr(
+        pdf_ocr, "process_scanned_page",
+        lambda png_bytes, langs=None: {
+            "lines": [{"text": "vision model transcription here", "confidence": 90, "bbox": (0, 0, 1, 1)}],
+            "pictures": [], "processed": None,
+        })
+    calls = []
+    monkeypatch.setattr(vision_ocr, "extract_page_with_vision_logprobs",
+                        lambda *a, **k: calls.append(1) or ([], "", []))
+    monkeypatch.setattr(review.convert, "pdf_to_markdown_vision",
+                        lambda pdf_path, provider=None, model=None, api_key=None, dpi=200: [
+                            {"page_number": 1, "markdown": "vision model transcription here",
+                             "confidence": 88.0, "needs_review": False, "flagged_snippets": []}])
+
+    for model in (None, "gpt-6.2-sol", "gpt-6-luna"):  # None -> the default, also a GPT-6 model
+        started = review.start(_session_pdf(tmp_path, f"{model}.pdf"), "book.pdf", engine="vision",
+                                provider="openai", model=model, api_key="fake-openai-key",
+                                auto_validate=True)
+        review.cancel(started["session_id"])
+    assert calls == []
+    assert vision_ocr.supports_logprobs("gpt-4o-2024-11-20") and vision_ocr.supports_logprobs("gpt-4.1")
+    assert not vision_ocr.supports_logprobs("gpt-6.2-astra")
 
 
 def test_openai_logprob_check_does_not_run_for_anthropic_provider(tmp_path, monkeypatch):
@@ -870,6 +957,10 @@ def test_resume_preserves_the_original_engine_and_provider(tmp_path, monkeypatch
 
     assert captured_providers[-1] == "openai"  # resumed with the same provider, not the default
     assert result["page"]["markdown"] == "vision text"
+    # ...and says so, with the default model resolved, so the UI can offer a
+    # *different* model for "Verify with second model".
+    assert result["converted_with"] == {
+        "engine": "vision", "provider": "openai", "model": review.vision_ocr.DEFAULT_MODEL_BY_PROVIDER["openai"]}
 
 
 def test_resumed_session_can_complete_normally_and_cleans_up(tmp_path):
@@ -909,3 +1000,31 @@ def test_resume_updates_category_decided_partway_through_the_original_session(tm
     result = review.resume("book.pdf", 3)
     session = review._get_session(result["session_id"])
     assert session["category"] == "Field Notes"
+
+
+def test_a_different_pdf_with_the_same_name_and_length_gets_its_own_book(tmp_path):
+    first = review.start(_session_pdf(tmp_path, "a.pdf"), "book.pdf", langs="eng+tha")
+    review.cancel(first["session_id"])
+
+    other = _session_pdf(tmp_path, "b.pdf")
+    with open(other, "ab") as f:
+        f.write(b"\n% a different scan with the same page count\n")
+    second = review.start(other, "book.pdf", langs="eng+tha")
+
+    assert second["log"][0] == ("A different file named book.pdf with the same page count is "
+                                "already in the library - saving this one as book (2).pdf")
+    assert review._sessions[second["session_id"]]["filename"] == "book (2).pdf"
+    # Both stay separately resumable - the second didn't overwrite the first's source.
+    assert sources.exists("book.pdf", 3) and sources.exists("book (2).pdf", 3)
+    review.cancel(second["session_id"])
+
+
+def test_restarting_review_of_the_same_pdf_keeps_its_name(tmp_path):
+    original = _session_pdf(tmp_path, "a.pdf")
+    same_bytes = str(tmp_path / "b.pdf")
+    shutil.copy(original, same_bytes)  # (two builds of the fixture differ - it embeds a timestamp)
+    first = review.start(original, "book.pdf", langs="eng+tha")
+    review.cancel(first["session_id"])
+    second = review.start(same_bytes, "book.pdf", langs="eng+tha")
+    assert review._sessions[second["session_id"]]["filename"] == "book.pdf"
+    review.cancel(second["session_id"])

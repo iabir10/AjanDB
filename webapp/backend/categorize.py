@@ -19,12 +19,7 @@ from openai import OpenAI
 # rows saved before that changed.)
 _IMAGE_MARKDOWN_RE = re.compile(r"!\[([^\]]*)\]\((?:/images/[^)]*|data:image/[^)]*)\)")
 
-DEFAULT_PROVIDER = "anthropic"
-
-DEFAULT_MODEL_BY_PROVIDER = {
-    "anthropic": "claude-sonnet-5",
-    "openai": "gpt-4o",
-}
+from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # one catalog for every feature
 
 _API_KEY_ENV_VAR = {
     "anthropic": "ANTHROPIC_API_KEY",
@@ -42,17 +37,26 @@ _MAX_EXCERPT_CHARS = 2000
 _MAX_LABEL_CHARS = 60
 
 
+# The label itself is a few words, but the current models of both providers
+# reason before answering and that counts against this limit - a 20-token
+# cap (as this once was) can leave nothing for the label and quietly turn
+# every book "Uncategorized". Only tokens actually generated are billed.
+_MAX_OUTPUT_TOKENS = 2048
+
+
 def _call_anthropic(prompt: str, model: str, api_key: str) -> str:
     client = Anthropic(api_key=api_key)
     response = client.messages.create(
-        model=model, max_tokens=20, messages=[{"role": "user", "content": prompt}])
+        model=model, max_tokens=_MAX_OUTPUT_TOKENS, messages=[{"role": "user", "content": prompt}])
     return "".join(b.text for b in response.content if b.type == "text")
 
 
 def _call_openai(prompt: str, model: str, api_key: str) -> str:
     client = OpenAI(api_key=api_key)
     response = client.chat.completions.create(
-        model=model, max_tokens=20, messages=[{"role": "user", "content": prompt}])
+        # max_completion_tokens: OpenAI's reasoning models reject max_tokens.
+        model=model, max_completion_tokens=_MAX_OUTPUT_TOKENS,
+        messages=[{"role": "user", "content": prompt}])
     return response.choices[0].message.content
 
 

@@ -48,11 +48,33 @@ def _ssml(text: str, voice: str) -> str:
     )
 
 
+# Azure region identifiers are bare lowercase letters/digits ("eastus",
+# "southeastasia", "usgovvirginia"). The region is interpolated into the
+# service hostname, so anything else - a "/", "@", ":" or "?" - could move a
+# request carrying the subscription key (possibly the *server's* key, when
+# the browser sent only a region) to a host that isn't Azure's.
+_REGION_RE = re.compile(r"^[a-z0-9]{2,40}$")
+
+
+def normalize_region(region: str) -> str:
+    """Returns `region` as an Azure region identifier, accepting the portal's
+    display form too ("East US" -> "eastus"). Raises ValueError for anything
+    that isn't one."""
+    normalized = (region or "").strip().lower().replace(" ", "")
+    if not _REGION_RE.fullmatch(normalized):
+        raise ValueError(
+            f"{region!r} isn't an Azure Speech region - use the region identifier shown "
+            "on your Speech resource's 'Keys and Endpoint' page, e.g. 'eastus' or "
+            "'southeastasia'.")
+    return normalized
+
+
 def _get_access_token(region: str, api_key: str) -> str:
     resp = requests.post(
-        f"https://{region}.api.cognitive.microsoft.com/sts/v1.0/issueToken",
+        f"https://{normalize_region(region)}.api.cognitive.microsoft.com/sts/v1.0/issueToken",
         headers={"Ocp-Apim-Subscription-Key": api_key},
         timeout=10,
+        allow_redirects=False,  # never re-send the key somewhere a redirect points
     )
     resp.raise_for_status()
     return resp.text
@@ -70,6 +92,7 @@ def synthesize(text: str, region: str = None, api_key: str = None) -> bytes:
             "Azure Speech isn't configured - set an Azure Speech key/region "
             "in the API Keys panel, or AZURE_SPEECH_KEY/AZURE_SPEECH_REGION "
             "in the backend's environment.")
+    region = normalize_region(region)  # ValueError for anything that isn't a region id
 
     token = _get_access_token(region, api_key)
     voice = _voice_for_text(text)
@@ -83,6 +106,7 @@ def synthesize(text: str, region: str = None, api_key: str = None) -> bytes:
         },
         data=_ssml(text, voice).encode("utf-8"),
         timeout=30,
+        allow_redirects=False,
     )
     resp.raise_for_status()
     return resp.content

@@ -6,11 +6,11 @@ for pages that actually need OCR.
 
 Usage:
     export ANTHROPIC_API_KEY=sk-ant-...
-    python -m pipeline.main_vision input.pdf output.docx --provider anthropic --model claude-sonnet-5
+    python -m pipeline.main_vision input.pdf output.docx --provider anthropic --model claude-opus-5-5
 
     # or, with an OpenAI key instead:
     export OPENAI_API_KEY=sk-...
-    python -m pipeline.main_vision input.pdf output.docx --provider openai --model gpt-4o
+    python -m pipeline.main_vision input.pdf output.docx --provider openai --model gpt-6.2-sol
 """
 import argparse
 import cv2
@@ -71,20 +71,27 @@ def build_doc_items_vision(pdf_path: str, provider: str = None, model: str = Non
             stats["pages_sent_to_vision_model"] += 1
             png_bytes = extract.render_page_for_ocr(pdf_path, block.page_number, dpi=dpi)
             color_img = cv2.imdecode(np.frombuffer(png_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+            page_h, page_w = color_img.shape[:2]
+            # Where on the page each block sits, as fractions - lets the
+            # review UI outline a doubtful block on the scan itself.
+            box_of = lambda b: extract.normalized_box(b.get("bbox_px"), page_h, page_w)  # noqa: E731
 
             model_blocks = vision_ocr.extract_page_with_vision(
                 png_bytes, model=model, provider=provider, api_key=api_key)
 
             for b in model_blocks:
                 if b["type"] == "text" and b.get("text"):
+                    # `unsure`: the exact pieces of this text the model says
+                    # it isn't certain of - see vision_ocr.PROMPT.
                     doc_items.append({"kind": "text", "lang": b.get("language", "unknown"),
-                                       "text": b["text"], "confidence": b.get("confidence")})
+                                       "text": b["text"], "confidence": b.get("confidence"),
+                                       "box": box_of(b), "unsure": b.get("unsure")})
                     stats["vision_text_blocks"] += 1
 
                 elif b["type"] == "photo":
                     crop = _crop_png(color_img, b["bbox_px"])
                     if crop:
-                        doc_items.append({"kind": "image", "image_bytes": crop})
+                        doc_items.append({"kind": "image", "image_bytes": crop, "box": box_of(b)})
                         stats["images"] += 1
 
                 elif b["type"] == "handwriting":
@@ -95,12 +102,13 @@ def build_doc_items_vision(pdf_path: str, provider: str = None, model: str = Non
                             # both the image AND the transcription, clearly
                             # labelled as a draft, so a human can check it
                             # against the source without retyping from scratch
-                            doc_items.append({"kind": "handwriting", "image_bytes": crop})
+                            doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box_of(b)})
                             doc_items.append({"kind": "text", "lang": b.get("language", "unknown"),
                                                "text": f"(draft transcription) {b['text']}",
-                                               "confidence": b.get("confidence")})
+                                               "confidence": b.get("confidence"), "box": box_of(b),
+                                               "unsure": b.get("unsure")})
                         else:
-                            doc_items.append({"kind": "handwriting", "image_bytes": crop})
+                            doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box_of(b)})
                         stats["handwritten_blocks"] += 1
 
     return doc_items, stats
@@ -125,10 +133,11 @@ def main():
                               "ANTHROPIC_API_KEY or OPENAI_API_KEY - neither is the same "
                               "as a claude.ai or ChatGPT Plus subscription.")
     parser.add_argument("--model", default=None,
-                         help="Defaults to the provider's flagship model. For anthropic: "
-                              "claude-sonnet-5 (default), claude-haiku-4-5-20251001 "
-                              "(cheaper), or claude-opus-4-8 (hardest pages). For openai: "
-                              "gpt-4o (default).")
+                         help="Defaults to the provider's recommended model. For anthropic: "
+                              "claude-opus-5-5 (default), claude-fable-5-2 (hardest pages), "
+                              "claude-sonnet-5-5 or claude-haiku-5-5 (cheaper, faster). For "
+                              "openai: gpt-6.2-sol (default), gpt-6.2-astra (hardest pages), "
+                              "gpt-6.1-terra or gpt-6-luna (cheaper, faster).")
     parser.add_argument("--dpi", type=int, default=200,
                          help="Render DPI for scanned pages sent to the model")
     args = parser.parse_args()

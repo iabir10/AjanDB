@@ -297,3 +297,18 @@ def test_compile_copy_paste_preserves_embedded_image_links(tmp_path):
     _insert(conn, "book.pdf", "Notes on raising a child.\n\n![handwriting](/images/abc123.jpg)")
     result = book_compiler.compile_copy_paste("raising a child", conn)
     assert "/images/abc123.jpg" in result["markdown"]
+
+
+def test_compile_book_reports_which_model_wrote_it(monkeypatch, tmp_path):
+    """Data Generation names the model under its result - the chosen one, or
+    the provider's default when none was chosen."""
+    conn = _tmp_conn(tmp_path)
+    _insert(conn, "parenting.md", "Tips on how to raise a child with patience.")
+    monkeypatch.setattr(book_compiler, "Anthropic", lambda api_key=None: _FakeAnthropic("# Book"))
+
+    chosen = book_compiler.compile_book("raise a child", conn, model="claude-haiku-5-5", api_key="fake")
+    assert (chosen["provider"], chosen["model"]) == ("anthropic", "claude-haiku-5-5")
+    default = book_compiler.compile_book("raise a child", conn, api_key="fake")
+    assert default["model"] == book_compiler.DEFAULT_MODEL_BY_PROVIDER["anthropic"]
+    nothing = book_compiler.compile_book("dinosaurs", conn, provider="openai", model="gpt-6-luna")
+    assert (nothing["sources"], nothing["model"]) == ([], "gpt-6-luna")

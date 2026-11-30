@@ -62,10 +62,27 @@ class _FakeOpenAIImageClient:
 
 # --- generate_image ---
 
-def test_generate_image_raises_without_api_key(tmp_path):
+def test_generate_image_raises_without_api_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     conn = _tmp_conn(tmp_path)
     with pytest.raises(RuntimeError, match="OpenAI"):
         content_studio.generate_image("a topic", conn, api_key=None)
+
+
+def test_generate_image_falls_back_to_the_backends_openai_key(tmp_path, monkeypatch):
+    """Its own error message always promised OPENAI_API_KEY as a fallback, but
+    the key was rejected as missing before the environment was ever read."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-environment")
+    conn = _tmp_conn(tmp_path)
+    used = []
+
+    def fake_openai(api_key=None):
+        used.append(api_key)
+        return _FakeOpenAIImageClient(_tiny_png_bytes())
+
+    monkeypatch.setattr(content_studio, "OpenAI", fake_openai)
+    content_studio.generate_image("a topic", conn, api_key=None)
+    assert used == ["sk-from-environment"]
 
 
 def test_generate_image_saves_the_returned_bytes_and_returns_a_url(monkeypatch, tmp_path):

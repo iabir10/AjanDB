@@ -43,8 +43,12 @@ def extract_native_page(page: fitz.Page, page_number: int) -> list[Block]:
     for b in raw:
         bbox = tuple(b["bbox"])
         if b["type"] == 0:  # text block
-            text = "".join(
-                span["text"] for line in b["lines"] for span in line["spans"]
+            # Spans join directly (they split one line by font/style), but
+            # each line keeps its own row - joining lines with "" glued
+            # "First line" + "Second line" into "First lineSecond line".
+            text = "\n".join(
+                "".join(span["text"] for span in line["spans"]).rstrip()
+                for line in b["lines"]
             ).strip()
             if text:
                 blocks.append(Block(
@@ -101,6 +105,22 @@ def extract_pdf(pdf_path: str) -> list[Block]:
             ))
     doc.close()
     return all_blocks
+
+
+def normalized_box(bbox, image_height: int, image_width: int) -> list[float] | None:
+    """A pixel (left, top, right, bottom) box as fractions (0-1) of the image
+    it was measured on, so whoever shows the page at a different size - the
+    review UI's preview is rendered at its own DPI - can still place it.
+    None for a missing or degenerate box."""
+    if not bbox or image_width <= 0 or image_height <= 0:
+        return None
+    left, top, right, bottom = bbox
+    clamp = lambda v: max(0.0, min(1.0, float(v)))  # noqa: E731
+    box = [clamp(left / image_width), clamp(top / image_height),
+           clamp(right / image_width), clamp(bottom / image_height)]
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return [round(v, 4) for v in box]
 
 
 def render_page_for_ocr(pdf_path: str, page_number: int, dpi: int = 300):
