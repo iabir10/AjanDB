@@ -1028,3 +1028,25 @@ def test_restarting_review_of_the_same_pdf_keeps_its_name(tmp_path):
     second = review.start(same_bytes, "book.pdf", langs="eng+tha")
     assert review._sessions[second["session_id"]]["filename"] == "book.pdf"
     review.cancel(second["session_id"])
+
+
+def test_saved_page_reopens_the_last_page_saved_before_one(tmp_path):
+    """A page approved by mistake can be reached again during the review (a
+    tester's report): the last page saved before the given one - skipped
+    pages have nothing saved, so further back - with its scan. The page
+    waiting for approval stays waiting."""
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha")
+    sid = started["session_id"]
+    review.approve(sid, markdown="Page one as approved")
+    review.skip(sid)  # page 2: nothing saved; page 3 is now waiting
+
+    page = review.saved_page(sid, before=3)
+    assert (page["page_number"], page["markdown"]) == (1, "Page one as approved")
+    assert isinstance(page["doc_id"], int) and page["image_base64"]
+    assert page["typos"] == []
+
+    with pytest.raises(LookupError):
+        review.saved_page(sid, before=1)
+    with pytest.raises(KeyError):
+        review.saved_page("no-such-session", before=2)
+    assert review.approve(sid)["done"] is True, "page 3 was still the one waiting"

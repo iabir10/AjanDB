@@ -159,11 +159,65 @@ def _as_confidence(value) -> float | None:
     return round(min(100.0, max(0.0, score)), 1)
 
 
+# How the vision engine labels its reading of handwriting (pipeline/main_vision.py).
+_DRAFT_LABEL = "(draft transcription)"
+
+
+def _merge_transcribed_handwriting(doc_items: list[dict]) -> list[dict]:
+    """The vision engine gives handwriting it could read as two items: the
+    crop of the handwriting, then its reading labelled "(draft
+    transcription)". The reviewer checks the reading against the scan right
+    beside it, so the crop and the label were only clutter - two lines per
+    block to delete by hand, and a picture plus a label in every Word export
+    (a tester's report). Only the reading is kept, as plain text; a crop
+    stays where nothing could be read. The page is still flagged for review,
+    as for any handwriting (the "handwriting_read" marker counts as one)."""
+    merged = []
+    for item in doc_items:
+        previous = merged[-1] if merged else None
+        text = item.get("text") if item["kind"] == "text" else None
+        if (previous is not None and previous["kind"] == "handwriting"
+                and isinstance(text, str) and text.startswith(_DRAFT_LABEL)):
+            merged[-1] = {"kind": "handwriting_read"}
+            merged.append({**item, "text": text[len(_DRAFT_LABEL):].strip(), "handwritten": True})
+        else:
+            merged.append(item)
+    return merged
+
+
+# A crop of handwriting (see _IMAGE_ALT_TEXT), on a block of its own. Only
+# handwriting: the vision engine never follows a low-confidence region with
+# a "(draft transcription)", so such a region before one is a different,
+# never-typed-in part of the page and must stay.
+_UNREAD_IMAGE_BLOCK_RE = re.compile(r"^!\[handwriting\]\(/images/[^)\s]+\)$")
+_DRAFT_LABEL_RE = re.compile(r"^\(draft transcription\)[ \t]*", re.MULTILINE)
+
+
+def without_review_clutter(markdown: str) -> str:
+    """A stored page as it should leave the app (the Markdown and Word
+    exports). Pages converted before _merge_transcribed_handwriting still
+    carry each handwriting crop with its "(draft transcription)" below it:
+    the crop goes where its reading follows, and the label goes. A crop with
+    no reading after it stays - that part was never typed in, and dropping
+    it would lose it silently."""
+    blocks = (markdown or "").split("\n\n")
+    kept = []
+    for index, block in enumerate(blocks):
+        following = next((b.strip() for b in blocks[index + 1:] if b.strip()), "")
+        if _UNREAD_IMAGE_BLOCK_RE.match(block.strip()) and following.startswith(_DRAFT_LABEL):
+            continue
+        kept.append(_DRAFT_LABEL_RE.sub("", block))
+    return "\n\n".join(kept)
+
+
 def items_to_chunks(doc_items: list[dict]) -> list[dict]:
     """Turns one PDF's ordered content items into one chunk per page. Images,
     handwriting, and low-confidence OCR regions are embedded as real images
     (see module docstring) rather than transcribed or merely counted, each
-    in its original reading-order position."""
+    in its original reading-order position - except handwriting the vision
+    engine did read, which is kept as its text (see
+    _merge_transcribed_handwriting)."""
+    doc_items = _merge_transcribed_handwriting(doc_items)
     chunks = []
 
     def fresh_state(page):
@@ -252,11 +306,22 @@ def items_to_chunks(doc_items: list[dict]) -> list[dict]:
                             state["confidence_spans"].append(
                                 {"text": phrase, "confidence": min(cap, UNSURE_CONFIDENCE),
                                  "kind": "unsure", "box": item.get("box")})
+                    elif item.get("handwritten"):
+                        # A handwriting reading with no doubtful words is still
+                        # one part for the reviewer to compare with the scan
+                        # (the review UI's "check" level, or low/mid on a weak
+                        # score) - so the navigator stops on it, and settling it
+                        # clears the page's review tick as the crop's part did.
+                        state["confidence_spans"].append(
+                            {"text": text, "confidence": confidence, "kind": "handwriting-read",
+                             "box": item.get("box")})
                     elif guessed:
                         state["confidence_spans"].append(
                             {"text": text, "confidence": confidence, "kind": "text", "box": item.get("box")})
             if confidence is not None and not line_parts:
                 state["confidences"].append(confidence)
+        elif kind == "handwriting_read":
+            state["counts"]["handwriting"] += 1  # read as text, but still worth a human check
         elif kind in _FLAGGED_KINDS:
             state["counts"][kind] += 1
             image_bytes = item.get("image_bytes")

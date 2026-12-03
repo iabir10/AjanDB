@@ -495,6 +495,23 @@ def get_book_chunks(conn: sqlite3.Connection, book_id: int) -> list[dict] | None
     return [dict(r) for r in rows]
 
 
+def get_saved_page_before(conn: sqlite3.Connection, source_filename: str, total_pages: int,
+                          before: int) -> dict | None:
+    """The current row of the last page of a book saved before page `before`
+    - skipped pages have no row, so it may be further back - or None. Lets a
+    reviewer go back to a page approved by mistake (review.saved_page)."""
+    row = conn.execute(
+        _LATEST_PER_PAGE_CTE
+        + """
+        SELECT * FROM latest_per_page
+        WHERE source_filename = ? AND total_pages = ? AND page_number < ?
+        ORDER BY page_number DESC LIMIT 1
+        """,
+        (source_filename, total_pages, before),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def _sanitize_fts_query(query: str) -> str:
     """Quotes each token so punctuation/special FTS5 syntax characters in
     user input (", *, -, etc.) can't break the MATCH query, then ORs them

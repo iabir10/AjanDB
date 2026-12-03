@@ -271,6 +271,7 @@ const uploadProviderSelect = document.getElementById("upload-provider-select");
 const uploadModelSelect = document.getElementById("upload-model-select");
 const uploadModelCustom = document.getElementById("upload-model-custom");
 const uploadModelHint = document.getElementById("upload-model-hint");
+const uploadHandwritingNote = document.getElementById("upload-handwriting-note");
 const uploadDpiInput = document.getElementById("upload-dpi-input");
 const visionSettings = document.getElementById("vision-settings");
 
@@ -305,9 +306,28 @@ function syncUploadEngineControls() {
   syncUploadForm();
 }
 
+// Handwriting needs a strong model: the catalog marks the ones to read it
+// with (`handwriting: true` - each provider's recommended and most capable,
+// see models.py), and picking another listed model names them. Nothing
+// shows for a typed-in id (nothing is known about it), or when the list
+// marks none.
+function renderHandwritingNote() {
+  const provider = uploadProviderSelect.value;
+  const chosen = uploadModelSelect.value;
+  const strong = (modelCatalog.models[provider] || []).filter((e) => e.handwriting);
+  const show = currentEngine() === "vision" && chosen !== CUSTOM_MODEL && strong.length > 0 &&
+    !strong.some((e) => e.id === chosen);
+  uploadHandwritingNote.textContent = show
+    ? `For handwritten pages, pick ${strong.map((e) => modelDisplayName(provider, e.id)).join(" or ")} - ` +
+      "other models may skip the handwriting and keep only a picture of it."
+    : "";
+  uploadHandwritingNote.classList.toggle("hidden", !show);
+}
+
 // One line under the picker saying when to pick the chosen model (from the
 // catalog's `description`). Empty while the picker is hidden.
 function renderModelHint() {
+  renderHandwritingNote();
   if (currentEngine() !== "vision") {
     uploadModelHint.textContent = "";
     return;
@@ -912,6 +932,7 @@ const CONFIDENCE_LEVEL_LABEL = {
   unread: "couldn't be read - type it in from the scan",
   low: `below ${CONFIDENCE_LOW_BELOW}% sure`,
   mid: `${CONFIDENCE_LOW_BELOW}–${CONFIDENCE_MID_BELOW - 1}% sure`,
+  check: "handwriting the AI read - compare it with the scan",
 };
 
 // "N parts unreadable / below 60% / 60-84%" badges for the weak spans found
@@ -920,7 +941,8 @@ function renderConfidenceBadges(text, spans) {
   const counts = confidenceCounts(text, spans);
   return (counts.unread ? ` <span class="badge badge-confidence-unread">${plural(counts.unread, "part")} unreadable - image kept</span>` : "") +
     (counts.low ? ` <span class="badge badge-confidence-low">${plural(counts.low, "part")} ${CONFIDENCE_LEVEL_LABEL.low}</span>` : "") +
-    (counts.mid ? ` <span class="badge badge-confidence-mid">${plural(counts.mid, "part")} ${CONFIDENCE_LEVEL_LABEL.mid}</span>` : "");
+    (counts.mid ? ` <span class="badge badge-confidence-mid">${plural(counts.mid, "part")} ${CONFIDENCE_LEVEL_LABEL.mid}</span>` : "") +
+    (counts.check ? ` <span class="badge badge-confidence-check">${plural(counts.check, "handwritten part")} to compare with the scan</span>` : "");
 }
 
 // "94% confidence", or "" when the engine gave none (text files, Word).
@@ -951,6 +973,7 @@ let reviewPageInfo = { confidenceText: "n/a", agreementPct: null };
 // The navigator's short labels - the buttons beside it say what to do.
 const PART_NAV_LABEL = {
   unread: "couldn't be read", low: CONFIDENCE_LEVEL_LABEL.low, mid: CONFIDENCE_LEVEL_LABEL.mid,
+  check: "handwriting - compare with the scan",
 };
 
 function partKey(level, text) {
@@ -1016,6 +1039,7 @@ function updatePartNavigator() {
   reviewPartLabel.classList.toggle("is-done", !parts.length && reviewHadParts);
   syncNeedsReviewTick(parts);
   renderReviewBadges();  // after the tick-box may have changed
+  markCurrentScanBox();
   if (!parts.length) {
     reviewPartLabel.textContent = !reviewHadParts ? "Nothing doubtful on this page"
       : `✓ All doubtful parts checked${reviewAutoUnticked ? " - “Still needs review” unticked" : ""}`;
@@ -1061,19 +1085,35 @@ function layoutScanBoxes() {
     left: `${(stageW - width) / 2}px`, top: `${(stageH - height) / 2}px`,
     width: `${width}px`, height: `${height}px`,
   });
-  remainingParts().forEach((range, index) => {
-    if (!range.box) return;
-    const [x0, y0, x1, y1] = range.box;
+  // One outline per place on the scan, never a fill: the handwriting under
+  // a doubtful part has to stay readable (see scanRegions in render.js).
+  scanRegions(remainingParts()).forEach((region) => {
+    const [x0, y0, x1, y1] = region.box;
     const el = document.createElement("div");
-    el.className = `scan-box scan-box-${range.level}`;
-    el.dataset.index = String(index);
-    el.title = `${CONFIDENCE_LEVEL_LABEL[range.level]} - click to select its text`;
+    el.className = `scan-box scan-box-${region.level}`;
+    el.dataset.indexes = region.indexes.join(",");
+    el.title = region.indexes.length > 1
+      ? `${region.indexes.length} doubtful parts here - click to step through them`
+      : `${CONFIDENCE_LEVEL_LABEL[region.level]} - click to select its text`;
     Object.assign(el.style, {
       left: `${(x0 * 100).toFixed(2)}%`, top: `${(y0 * 100).toFixed(2)}%`,
       width: `${((x1 - x0) * 100).toFixed(2)}%`, height: `${((y1 - y0) * 100).toFixed(2)}%`,
     });
     reviewScanBoxes.appendChild(el);
   });
+  markCurrentScanBox();
+}
+
+// The outline holding the doubtful part the cursor is in, drawn thicker.
+function markCurrentScanBox() {
+  const current = String(currentPartIndex(remainingParts()));
+  for (const el of reviewScanBoxes.children) {
+    el.classList.toggle("is-current", scanBoxIndexes(el).includes(current));
+  }
+}
+
+function scanBoxIndexes(el) {
+  return (el.dataset.indexes || "").split(",").filter(Boolean);
 }
 reviewImage.addEventListener("load", layoutScanBoxes);
 window.addEventListener("resize", layoutScanBoxes);
@@ -1096,7 +1136,7 @@ function focusUncertainPart(ranges, index) {
   reviewMarkdown.focus();
   reviewMarkdown.setSelectionRange(part.start, part.end);
   scrollEditorTo(part.start);
-  const boxEl = Array.from(reviewScanBoxes.children).find((c) => c.dataset.index === String(index));
+  const boxEl = Array.from(reviewScanBoxes.children).find((c) => scanBoxIndexes(c).includes(String(index)));
   if (boxEl) {
     // Measured on screen rather than summed from offsets, so the centring
     // (zoomed out below 100%) and the letterboxing in whole-page mode are
@@ -1166,12 +1206,38 @@ reviewLooksRightBtn.addEventListener("click", confirmCurrentPart);
 for (const type of ["mouseup", "keyup", "select"]) reviewMarkdown.addEventListener(type, updatePartNavigator);
 
 // Clicking an outline on the scan selects that part's text.
+// Clicking an outline selects its doubtful part - or, where one outline
+// covers several (the doubtful words of one handwritten block), the next of
+// them after the one selected, round and round.
+function selectScanBoxPart(boxEl) {
+  const parts = remainingParts();
+  const indexes = scanBoxIndexes(boxEl).map(Number);
+  if (!indexes.length) return;
+  const at = indexes.indexOf(currentPartIndex(parts));
+  const index = indexes[(at + 1) % indexes.length];
+  if (parts[index]) focusUncertainPart(parts, index);
+}
+
 reviewScanBoxes.addEventListener("click", (e) => {
   const boxEl = e.target.closest(".scan-box");
-  if (!boxEl) return;
-  const parts = remainingParts();
-  const index = Number(boxEl.dataset.index);
-  if (parts[index]) focusUncertainPart(parts, index);
+  if (boxEl) selectScanBoxPart(boxEl);
+});
+
+// "Hide marks": the scan exactly as it was scanned, with no outlines on it.
+// Remembered in this browser.
+const LS_SCAN_MARKS = "ajandb_scan_marks";
+const reviewMarksBtn = document.getElementById("review-marks-btn");
+let scanMarksHidden = Boolean(storage) && storage.getItem(LS_SCAN_MARKS) === "hidden";
+function applyScanMarks() {
+  document.getElementById("review-image-viewport").classList.toggle("marks-hidden", scanMarksHidden);
+  reviewMarksBtn.textContent = scanMarksHidden ? "Show marks" : "Hide marks";
+  reviewMarksBtn.setAttribute("aria-pressed", scanMarksHidden ? "true" : "false");
+}
+applyScanMarks();
+reviewMarksBtn.addEventListener("click", () => {
+  scanMarksHidden = !scanMarksHidden;
+  applyScanMarks();
+  if (storage) storage.setItem(LS_SCAN_MARKS, scanMarksHidden ? "hidden" : "shown");
 });
 
 // --- Edits the browser can undo ---
@@ -1434,9 +1500,12 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const key = shortcutLetter(e);
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !reviewApproveBtn.disabled) {
+  // On a page saved earlier (see openSavedPage) Ctrl+Enter saves that page -
+  // it must never approve the page waiting behind it.
+  const enterTarget = reviewRevisit ? reviewSaveSavedBtn : reviewApproveBtn;
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !enterTarget.disabled) {
     e.preventDefault();
-    reviewApproveBtn.click();
+    enterTarget.click();
   } else if (e.altKey && key === "n") {
     e.preventDefault();
     stepUncertainPart(1);
@@ -1890,6 +1959,7 @@ reviewVerifyBtn.addEventListener("click", async () => {
   verifyStatus.textContent = `Asking ${asked} for a second opinion…`;
   verifyPanel.classList.add("hidden");
   reviewVerifyBtn.disabled = true;
+  const askedFor = reviewPendingPage;  // the page waiting - the one the server compares
   try {
     const res = await fetch(`/api/review/${reviewSessionId}/verify`, {
       method: "POST",
@@ -1899,13 +1969,17 @@ reviewVerifyBtn.addEventListener("click", async () => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Verification failed");
     renderConsole(data.log);
+    if (reviewPendingPage !== askedFor) return;  // that page was dealt with meanwhile
     // Named by what the server says it asked (a blank choice resolves to the
     // provider's default there).
     const answered = data.model ? modelDisplayName(data.provider || provider, data.model) : asked;
     verifyAgreementLabel.textContent = `${data.agreement_ratio}% word-level agreement with ${answered}`;
     verifyDiffEl.innerHTML = renderWordDiff(data.diff);
-    verifyPanel.classList.remove("hidden");
     verifyStatus.textContent = "";
+    // While a saved page is open the answer waits for the page it's about
+    // (see returnToWaitingPage) rather than showing over another page.
+    if (reviewRevisit) reviewRevisit.back.verifyShown = true;
+    else verifyPanel.classList.remove("hidden");
   } catch (err) {
     verifyStatus.textContent = `Error: ${err.message}`;
   } finally {
@@ -2026,7 +2100,9 @@ async function resumeReview(bookId, fileName = "") {
   reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function showReviewPage(page) {
+// `saved`: a page saved earlier, opened again to look at or correct (see
+// openSavedPage) - the page waiting for approval keeps its place.
+function showReviewPage(page, { saved = false } = {}) {
   stopReadAloud();  // a new page replaced whatever was being read - don't keep reading the old one
   setReviewLoading("");
   reviewPanel.classList.remove("hidden");
@@ -2034,8 +2110,12 @@ function showReviewPage(page) {
   reviewRetryBtn.classList.add("hidden");
   reviewApproveBtn.disabled = false;
   reviewSkipBtn.disabled = false;
-  reviewCurrentPage = Number(page.page_number) || 0;
-  reviewProgress.textContent = `Page ${page.page_number} of ${reviewTotalPages}`;
+  if (!saved) {
+    reviewPendingPage = page;
+    reviewRevisit = null;
+    reviewCurrentPage = Number(page.page_number) || 0;
+  }
+  reviewProgress.textContent = `Page ${page.page_number} of ${reviewTotalPages}${saved ? " · saved earlier" : ""}`;
   // The session header: which file, read how, and how far through it is -
   // every page before this one has been approved or skipped.
   document.getElementById("review-file-name").textContent = reviewFileName || "this file";
@@ -2090,7 +2170,139 @@ function showReviewPage(page) {
   } else {
     ensemblePanel.classList.add("hidden");
   }
+  setRevisitMode(saved);
 }
+
+// --- Going back to a page already saved ---
+// Approving moves on for good, so a page approved by mistake was out of
+// reach until the review ended (a tester's report). "Previous page" opens
+// the last page saved before the one on screen - its scan and its text as
+// stored - to look at or correct. The page waiting for approval waits,
+// unsaved edits and all, and "Back" returns to it as it was left.
+let reviewPendingPage = null;  // the page waiting for Approve/Skip, as the server sent it
+let reviewRevisit = null;      // while a saved page is open: {docId, pageNumber, back}
+const reviewPrevPageBtn = document.getElementById("review-prev-page-btn");
+const reviewBackBtn = document.getElementById("review-back-btn");
+const reviewSaveSavedBtn = document.getElementById("review-save-saved-btn");
+
+// Swaps the action bar between reviewing (Skip, Cancel, Approve) and
+// correcting a saved page (Back, Save changes); the second-model tools only
+// work on the page waiting, so they step aside meanwhile.
+function setRevisitMode(on) {
+  reviewPanel.classList.toggle("is-revisiting", on);
+  for (const el of [reviewApproveBtn, reviewSkipBtn, reviewCancelBtn, document.getElementById("verify-row")]) {
+    el.classList.toggle("hidden", on);
+  }
+  document.getElementById("verify-model-hint").classList.toggle("hidden", on);
+  reviewBackBtn.classList.toggle("hidden", !on);
+  reviewSaveSavedBtn.classList.toggle("hidden", !on);
+  reviewSaveSavedBtn.disabled = false;
+  const note = document.getElementById("review-revisit-note");
+  note.classList.toggle("hidden", !on);
+  if (on) {
+    reviewApproveBtn.disabled = true;
+    reviewSkipBtn.disabled = true;
+    reviewRetryBtn.classList.add("hidden");
+    verifySuggestionHint.classList.add("hidden");
+    ensemblePanel.classList.add("hidden");
+    const waiting = reviewRevisit.back.page.page_number;
+    note.textContent = `Page ${reviewRevisit.pageNumber} is already saved - correct it here and press ` +
+      `Save changes. Page ${waiting} is waiting for you, just as you left it.`;
+    reviewBackBtn.textContent = `Back to page ${waiting}`;
+  }
+  reviewPrevPageBtn.disabled = (on ? reviewRevisit.pageNumber : reviewCurrentPage) <= 1;
+}
+
+// True while Approve/Skip/Retry is in flight or has failed - the page waiting
+// is then no longer the one the server is waiting on.
+function reviewActionBusy() {
+  return !reviewRevisit && reviewApproveBtn.disabled;
+}
+
+// Leaving a saved page with corrections not yet saved loses them - ask first.
+function discardSavedPageEdits() {
+  if (!reviewRevisit || !reviewRevisit.docId) return true;
+  const unchanged = reviewMarkdown.value === reviewRevisit.loadedMarkdown &&
+    reviewNeedsReviewCheckbox.checked === reviewRevisit.loadedNeedsReview;
+  return unchanged || confirm(`Leave page ${reviewRevisit.pageNumber} without saving your changes to it?`);
+}
+
+async function openSavedPage() {
+  if (!reviewSessionId || reviewActionBusy() || !discardSavedPageEdits()) return;
+  const before = reviewRevisit ? reviewRevisit.pageNumber : reviewCurrentPage;
+  const pending = reviewPendingPage;
+  reviewPrevPageBtn.disabled = true;
+  reviewApproveBtn.disabled = true;  // no approving the page waiting while it's being set aside
+  reviewSkipBtn.disabled = true;
+  try {
+    const res = await fetch(`/api/review/${reviewSessionId}/saved-page?before=${before}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't open the previous page");
+    if (reviewPendingPage !== pending || !reviewSessionId) return;  // the session moved on meanwhile
+    if (!reviewRevisit) {
+      // The page being reviewed, exactly as it is now - unsaved edits included.
+      reviewRevisit = { back: {
+        page: reviewPendingPage, value: reviewMarkdown.value, needsReview: reviewNeedsReviewCheckbox.checked,
+        touched: reviewNeedsReviewTouched, auto: reviewAutoUnticked, dismissed: new Set(reviewDismissed),
+        verifyShown: !verifyPanel.classList.contains("hidden"),  // a second opinion already asked for
+      } };
+    }
+    reviewRevisit.docId = data.doc_id;
+    reviewRevisit.pageNumber = data.page_number;
+    showReviewPage({ ...data, confidence_spans: [], flagged_snippets: [], ensemble_diff: null, agreement_pct: null },
+      { saved: true });
+    // As the editor holds it (a textarea normalises line endings).
+    reviewRevisit.loadedMarkdown = reviewMarkdown.value;
+    reviewRevisit.loadedNeedsReview = reviewNeedsReviewCheckbox.checked;
+  } catch (err) {
+    showToast(err.message);  // e.g. "Nothing before page 2 has been saved yet."
+    reviewPrevPageBtn.disabled = (reviewRevisit ? reviewRevisit.pageNumber : reviewCurrentPage) <= 1;
+    if (!reviewRevisit) {
+      reviewApproveBtn.disabled = false;
+      reviewSkipBtn.disabled = false;
+    }
+  }
+}
+
+function returnToWaitingPage() {
+  const back = reviewRevisit && reviewRevisit.back;
+  if (!back || !back.page) return;
+  showReviewPage(back.page);
+  // ...with the edits and settled parts it had.
+  reviewMarkdown.value = back.value;
+  reviewDismissed = back.dismissed;
+  reviewNeedsReviewTouched = back.touched;
+  reviewAutoUnticked = back.auto;
+  reviewNeedsReviewCheckbox.checked = back.needsReview;
+  // The second opinion's panel keeps its contents while hidden.
+  verifyPanel.classList.toggle("hidden", !back.verifyShown);
+  updateReviewHighlight();
+}
+
+async function saveSavedPage() {
+  const { docId, pageNumber } = reviewRevisit;
+  reviewSaveSavedBtn.disabled = true;
+  try {
+    const res = await fetch(`/api/documents/${docId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't save the page");
+    showToast(`Page ${pageNumber} saved`);
+    returnToWaitingPage();
+  } catch (err) {
+    reviewStatus.textContent = `Error: ${err.message}`;
+    reviewSaveSavedBtn.disabled = false;
+  }
+}
+
+reviewPrevPageBtn.addEventListener("click", openSavedPage);
+reviewBackBtn.addEventListener("click", () => {
+  if (discardSavedPageEdits()) returnToWaitingPage();
+});
+reviewSaveSavedBtn.addEventListener("click", saveSavedPage);
 
 // Ends the session on screen: the form comes back, with a card saying how
 // the review went and where to go next.
@@ -2098,6 +2310,9 @@ function endReviewSession({ state = "done", title, meta = "" }) {
   stopReadAloud();
   if (typeDialogOpen()) closeTypeItIn();
   setReviewLoading("");
+  reviewRevisit = null;
+  reviewPendingPage = null;
+  reviewPanel.classList.remove("is-revisiting");
   reviewPanel.classList.add("hidden");
   verifyPanel.classList.add("hidden");
   ensemblePanel.classList.add("hidden");
@@ -2118,6 +2333,10 @@ function endReviewSession({ state = "done", title, meta = "" }) {
 async function reviewAction(path, body) {
   reviewApproveBtn.disabled = true;
   reviewSkipBtn.disabled = true;
+  // The page on screen is being dealt with: going back to a saved page now
+  // would later "return" to it with Approve live again. showReviewPage turns
+  // this back on (via setRevisitMode) once the next page is in.
+  reviewPrevPageBtn.disabled = true;
   reviewRetryBtn.classList.add("hidden");
   reviewStatus.textContent = "";
   const next = reviewCurrentPage + 1;
@@ -2152,6 +2371,7 @@ async function reviewAction(path, body) {
     reviewRetryBtn.classList.remove("hidden");
     reviewApproveBtn.disabled = true;
     reviewSkipBtn.disabled = true;
+    reviewPrevPageBtn.disabled = true;  // until Try again brings the next page in
   }
 }
 

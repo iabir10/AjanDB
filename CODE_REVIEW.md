@@ -60,7 +60,35 @@ New tests: `tests/js/ux-flows.test.js`, new cases in `tests/js/render.test.js`, 
 
 Vision-only deployments (30 November): the new `AJANDB_ENGINES` setting (see `webapp/.env.example`) lists the engines a server offers, default first. With `AJANDB_ENGINES=vision`, the Data Store form shows only the Vision model, and the server uses it when no engine is sent and refuses Classical OCR. Without the setting, both are offered as before, and each browser now gets back the engine it picked last.
 
-Suites after these fixes: **392 passed** (webapp; one of these runs all 91 Node frontend tests) and **68 passed** (pipeline).
+Sign-in page (30 November, first deployment): the tester password used the browser's built-in HTTP Basic pop-up. On the first real server (Lightsail, behind Caddy) the browser showed a blank page with no box at all, even though the server answered correctly (a `401` with `WWW-Authenticate: Basic`). Some browsers, and the in-app browsers of chat apps such as LINE where testers tap links, don't show that pop-up.
+- **What testers see now:** opening a page gives the app's own sign-in page (no `WWW-Authenticate` header).
+- **The password, once right,** is kept as an HttpOnly cookie for 30 days. The cookie is derived from the password, so changing the password signs everyone out. It's marked Secure behind HTTPS.
+- **Other requests:** API calls get a plain JSON `401`. Scripts can still send HTTP Basic.
+
+Tester feedback (3 December, "To Ask AjanDB"), checked against the tester's screenshots before fixing:
+- **Red marks hid the handwriting** ("unreadable pages" 1, 6, 19, 58). The vision model's doubtful words each carried their whole block's box, and every word drew its own see-through fill. A block with 4–5 doubtful words was 85–90% covered; the colours measured in the screenshots matched that stacking to within 1–2 levels. Now there is one outline per place on the scan (`scanRegions` in render.js), with no fill, in the colour of the worst part. The part being checked is drawn thicker. Clicking an outline steps through its parts, and **Hide marks** shows the plain scan.
+- **No way back to a page approved by mistake.** **◀ Previous page** opens the last page saved before the one on screen (`GET /api/review/{id}/saved-page?before=N`, `review.saved_page`), with its scan. Save changes (Ctrl+Enter) updates it, and you return to the waiting page with its unsaved edits intact. Approve can't fire meanwhile.
+- **Handwriting crops and "(draft transcription)" labels** cluttered the text and the Word file. Handwriting the vision model read is now stored as plain text (`convert._merge_transcribed_handwriting`), and the page is still flagged for review. A crop stays only where nothing was read. Exports of older pages drop the crop where its reading follows, and drop the label (`convert.without_review_clutter`).
+
+New tests: `tests/js/review-pages.test.js`, `scanRegions` in `render.test.js`, and cases in `test_convert.py`, `test_review.py` and `test_main.py`.
+
+A code review of that work then fixed:
+- **Previous page while Approve or Skip was in flight** let a late answer replace the page being corrected. It's now blocked, and a late answer is dropped.
+- **A second opinion arriving over a saved page:** it's now held back until you return to the page it's about.
+- **Hide marks broke stepping to a part on the scan.** The outlines now use `visibility: hidden`.
+- **Leaving a saved page with unsaved corrections** now asks first.
+- **The verify panel** comes back on Back.
+- **Exports dropped a low-confidence-region image** that preceded a "(draft transcription)". Only handwriting crops are dropped now.
+- **The sign-in template's placeholders** are now filled in a safe order.
+- **A confident handwriting reading had no part to settle.** The page stayed flagged after review, which blocks the final Word export. It's now one "check" part (`handwriting-read` span, a quiet blue in the text, legend, badge and outline), and "Looks right" clears the flag as before.
+- **Not changed:** login throttling. The generated tester password (24 random hex characters) can't be guessed.
+
+Follow-up the same day, after a local run of the 1-page test file. GPT-6 Luna read none of its handwriting: every block came back as a picture. GPT-6.2 Sol read it all. Changes:
+- **Catalog:** `models.py` now marks the models to read handwriting with (`handwriting: true`). These are each provider's recommended and most capable model.
+- **Data Store form:** picking any other listed model shows a note naming them (`renderHandwritingNote` in app.js).
+- **Not shown:** for a typed-in model id, or when the list marks no models.
+
+Suites after these fixes: **402 passed** (webapp; one of these runs all 99 Node frontend tests) and **68 passed** (pipeline).
 
 ## Findings, ordered by priority
 

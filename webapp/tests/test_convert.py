@@ -441,3 +441,59 @@ def test_render_page_preview_returns_png_bytes(tmp_path):
     pdf_path = make_test_pdf.build(str(tmp_path / "sample.pdf"))
     png_bytes = convert.render_page_preview(pdf_path, 0)
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_handwriting_the_vision_model_read_is_kept_as_plain_text():
+    """A tester's report: every handwritten block came out as a crop of the
+    handwriting plus its reading labelled "(draft transcription)" - two
+    lines to delete by hand, and a picture plus a label in the Word file.
+    The reading is kept as plain text; a crop only where nothing was read.
+    The page is still flagged for review, as for any handwriting."""
+    block = [0.1, 0.1, 0.9, 0.4]
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "handwriting", "image_bytes": _real_png_bytes(), "box": block},
+        {"kind": "text", "lang": "th", "text": "(draft transcription) กราบนมัสการพระอาจารย์",
+         "confidence": 90, "box": block, "unsure": ["นมัสการ"]},
+        {"kind": "handwriting", "image_bytes": _real_png_bytes(), "box": [0.1, 0.5, 0.9, 0.7]},  # nothing read
+    ]
+    [chunk] = convert.items_to_chunks(items)
+    blocks = chunk["markdown"].split("\n\n")
+    assert blocks[0] == "กราบนมัสการพระอาจารย์"
+    assert blocks[1].startswith("![handwriting](/images/") and len(blocks) == 2
+    assert "(draft transcription)" not in chunk["markdown"]
+    assert chunk["needs_review"] is True
+    assert [(s["kind"], s["text"]) for s in chunk["confidence_spans"]] == [
+        ("unsure", "นมัสการ"), ("handwriting", blocks[1])]
+
+
+def test_handwriting_read_with_confidence_still_flags_the_page():
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "handwriting", "image_bytes": _real_png_bytes(), "box": None},
+        {"kind": "text", "lang": "th", "text": "(draft transcription) ขอบพระคุณครับ", "confidence": 97, "box": None},
+    ]
+    [chunk] = convert.items_to_chunks(items)
+    assert chunk["markdown"] == "ขอบพระคุณครับ"
+    assert chunk["needs_review"] is True, "handwriting is still worth a human look, however sure the model was"
+    # ...and it's one part to check against the scan, so settling it in the
+    # review clears that flag (the review UI's "check" level).
+    assert chunk["confidence_spans"] == [
+        {"text": "ขอบพระคุณครับ", "confidence": 97.0, "kind": "handwriting-read", "box": None}]
+
+
+def test_exports_drop_the_crops_and_labels_older_pages_carry():
+    old = ("Intro\n\n"
+           "![handwriting](/images/0123456789abcdef01234567.jpg)\n\n"
+           "(draft transcription) กราบนมัสการ\nบรรทัดที่สอง\n\n"
+           "![handwriting](/images/89abcdef0123456789abcdef.jpg)\n\n"
+           "![image](/images/fedcba9876543210fedcba98.jpg)\n\n"
+           "A line that mentions (draft transcription) in passing")
+    assert convert.without_review_clutter(old) == (
+        "Intro\n\n"
+        "กราบนมัสการ\nบรรทัดที่สอง\n\n"
+        "![handwriting](/images/89abcdef0123456789abcdef.jpg)\n\n"  # never typed in: kept, not lost
+        "![image](/images/fedcba9876543210fedcba98.jpg)\n\n"        # a photo is content
+        "A line that mentions (draft transcription) in passing")
+    assert convert.without_review_clutter("Plain page") == "Plain page"
+    assert convert.without_review_clutter("") == ""

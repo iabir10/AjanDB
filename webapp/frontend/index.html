@@ -171,7 +171,8 @@
             </span>
             <span class="field">
               <label for="upload-model-select">Model</label>
-              <select id="upload-model-select" disabled aria-describedby="upload-model-hint"></select>
+              <select id="upload-model-select" disabled
+                      aria-describedby="upload-model-hint upload-handwriting-note"></select>
               <input type="text" id="upload-model-custom" class="hidden" placeholder="model id, e.g. claude-opus-5-5"
                      autocomplete="off" spellcheck="false" aria-label="Custom model id">
             </span>
@@ -182,6 +183,8 @@
             </span>
           </div>
           <p id="upload-model-hint" class="hint small model-hint"></p>
+          <!-- Shown when the chosen model isn't one to read handwriting with (see renderHandwritingNote). -->
+          <p id="upload-handwriting-note" class="model-warning hidden"></p>
           <p id="upload-dpi-hint" class="hint small">Raise the DPI (to 300 or more) for small or handwritten text -
             a sharper image per page, but slower and more tokens.</p>
         </div>
@@ -254,11 +257,16 @@
           <strong id="review-file-name" class="review-file-name"></strong>
           <span id="review-engine-tag" class="badge"></span>
         </div>
-        <div class="review-session-progress" title="Pages dealt with so far">
-          <div class="progress progress-sm"><div id="review-pages-bar" class="progress-bar"></div></div>
+        <div class="review-session-progress">
+          <!-- Back to a page already saved, to look at it or correct it (see
+               openSavedPage in app.js); the page being reviewed waits. -->
+          <button id="review-prev-page-btn" class="ghost btn-sm" type="button"
+                  title="Go back to a page you've already saved, to look at it or correct it">&#9664; Previous page</button>
+          <div class="progress progress-sm" title="Pages dealt with so far"><div id="review-pages-bar" class="progress-bar"></div></div>
           <span id="review-pages-text" class="hint small"></span>
         </div>
       </div>
+      <p id="review-revisit-note" class="revisit-note hidden" role="status"></p>
       <div class="review-toolbar">
         <div class="review-toolbar-group review-header">
           <strong id="review-progress"></strong>
@@ -287,6 +295,8 @@
                (and end) at the same height. -->
           <div class="row review-col-header">
             <h3>Scanned page</h3>
+            <button id="review-marks-btn" class="ghost" type="button" aria-pressed="false"
+                    title="Hide the coloured outlines to see the page exactly as scanned">Hide marks</button>
           </div>
           <div id="review-image-viewport" class="review-image-viewport">
             <div id="review-image-stage" class="review-image-stage">
@@ -360,6 +370,7 @@
         <span class="legend-item" title="Kept as an image - read it on the scan and type the text in place of the image line"><span class="confidence-swatch confidence-unread"></span>couldn't be read - type it in from the scan</span>
         <span class="legend-item"><span class="confidence-swatch confidence-low"></span>below 60% sure</span>
         <span class="legend-item"><span class="confidence-swatch confidence-mid"></span>60–84% sure</span>
+        <span class="legend-item"><span class="confidence-swatch confidence-check"></span>handwriting the AI read - compare with the scan</span>
         <span class="legend-item" title="Scored 85% or more, or came straight from the PDF's own text layer">plain text: 85%+ sure</span>
         <span class="legend-item">click an outline on the scan to jump to its text</span>
         <span class="legend-item"><span class="legend-typo">red underline</span>: possible Thai typo (click it)</span>
@@ -371,7 +382,7 @@
       </p>
       <!-- Provider and model for the cross-check, from the same catalog as the
            Data Store form's picker (see renderVerifyModelOptions in app.js). -->
-      <div class="row verify-row">
+      <div id="verify-row" class="row verify-row">
         <button id="review-verify-btn" class="ghost" type="button">🔍 Verify with second model</button>
         <label for="verify-provider-select" class="sr-only">Second model's provider</label>
         <select id="verify-provider-select">
@@ -433,6 +444,9 @@
         <button id="review-retry-btn" class="ghost hidden" type="button">Retry this page</button>
         <button id="review-cancel-btn" class="ghost" type="button">Cancel review</button>
         <button id="review-approve-btn" type="button">Approve &amp; Save <kbd>Ctrl+Enter</kbd></button>
+        <!-- Shown instead of the four above while an earlier, saved page is open. -->
+        <button id="review-back-btn" class="ghost hidden" type="button">Back to the page I was on</button>
+        <button id="review-save-saved-btn" class="hidden" type="button">Save changes <kbd>Ctrl+Enter</kbd></button>
       </div>
 
       <!-- "Type it in…": the unreadable region on its own, and a box to type

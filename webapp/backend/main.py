@@ -6,7 +6,11 @@ book from whatever matches a topic.
 Run with:
     uvicorn backend.main:app --reload --app-dir webapp
 """
+import asyncio
 import base64
+import hashlib
+import hmac
+import html
 import mimetypes
 import os
 import re
@@ -20,7 +24,7 @@ from urllib.parse import quote
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -30,27 +34,160 @@ from . import (book_compiler, book_docx, book_identity, categorize, content_stud
 app = FastAPI(title="AjanDB")
 
 
+# --- Tester password ---
+# When AJANDB_PASSWORD is set (deploy.sh sets one whenever it opens a public
+# tunnel; a server sets it in webapp/.env), every request - pages, API,
+# images - needs it. This app has no user accounts, and a shared link would
+# otherwise expose the whole library, deleting included, plus whatever API
+# key the server holds.
+#
+# A browser gets the app's own sign-in page, and the password, once right,
+# is remembered as a cookie. It used to be the browser's built-in HTTP Basic
+# pop-up, which some browsers - and the in-app browsers of chat apps, where
+# testers tap the link - never show: the tester saw a blank page and no way
+# in. HTTP Basic credentials still work, for scripts and curl.
+_AUTH_COOKIE = "ajandb_auth"
+_AUTH_COOKIE_MAX_AGE = 30 * 24 * 3600  # a month, then the sign-in page again
+_OPEN_PATHS = ("/login",)
+
+
+def _tester_password() -> str | None:
+    """Read per request, not at import, so tests can set it with monkeypatch."""
+    return os.environ.get("AJANDB_PASSWORD") or None
+
+
+def _auth_token(password: str) -> str:
+    """The sign-in cookie's value. Derived from the password, so the password
+    itself never sits in the browser, and changing it signs everyone out."""
+    return hmac.new(password.encode(), b"AjanDB tester sign-in", hashlib.sha256).hexdigest()
+
+
+def _signed_in(request: Request, password: str) -> bool:
+    cookie = request.cookies.get(_AUTH_COOKIE, "")
+    if cookie and secrets.compare_digest(cookie.encode(), _auth_token(password).encode()):
+        return True
+    supplied = ""
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            supplied = base64.b64decode(header[6:]).decode("utf-8").partition(":")[2]
+        except (ValueError, UnicodeDecodeError):
+            pass  # malformed header - treated as no password
+    return secrets.compare_digest(supplied.encode(), password.encode())
+
+
+def _safe_next(target) -> str:
+    """Where to go after signing in: a path on this site, never another site."""
+    target = str(target or "")
+    return target if target.startswith("/") and not target.startswith(("//", "/\\")) else "/"
+
+
+_SIGN_IN_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - AjanDB</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f5f7; --panel: #fff; --fg: #1b222c; --muted: #586170;
+    --border: #c7cdd5; --accent: #2f5d50; --accent-hover: #244a40; --accent-fg: #fff;
+    --ring: rgba(47, 93, 80, .28); --danger: #b3261e; --danger-bg: #fdecea; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #101419; --panel: #181e26; --fg: #e5e9ef;
+    --muted: #a2abb8; --border: #3a4350; --accent: #7fb8a4; --accent-hover: #95c8b6;
+    --accent-fg: #0d1a15; --ring: rgba(127, 184, 164, .32); --danger: #f2998f; --danger-bg: #3a1e1c; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1rem;
+    background: var(--bg); color: var(--fg);
+    font: 15px/1.5 "Segoe UI", "Leelawadee UI", "Noto Sans Thai", "Noto Sans", system-ui, sans-serif; }
+  form { width: min(100%, 23rem); padding: 1.75rem 1.6rem 1.6rem; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 40px rgba(16, 24, 40, .12); }
+  .brand { display: flex; align-items: center; gap: .6rem; font-size: 1.1rem; font-weight: 700; }
+  .brand svg { width: 30px; height: 30px; }
+  .brand rect { fill: var(--accent); }
+  .brand path { fill: none; stroke: var(--accent-fg); stroke-width: 1.7; stroke-linejoin: round; }
+  h1 { margin: 1.25rem 0 .25rem; font-size: 1.35rem; }
+  p { margin: 0 0 1.1rem; color: var(--muted); font-size: .92rem; }
+  .error { margin: 0 0 1rem; padding: .55rem .75rem; border-radius: 8px; background: var(--danger-bg);
+    color: var(--danger); font-weight: 600; }
+  label { display: block; margin-bottom: .35rem; font-size: .88rem; font-weight: 600; color: var(--muted); }
+  input[type=password] { width: 100%; min-height: 2.6rem; padding: .5rem .75rem; border: 1px solid var(--border);
+    border-radius: 8px; background: var(--panel); color: var(--fg); font: inherit; }
+  input[type=password]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+  button { width: 100%; min-height: 2.6rem; margin-top: 1rem; border: 0; border-radius: 8px;
+    background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 650; cursor: pointer; }
+  button:hover { background: var(--accent-hover); }
+  button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M8 10.6c2.7-1.3 5.3-1.3 8 0v11.8c-2.7-1.3-5.3-1.3-8 0zM24 10.6c-2.7-1.3-5.3-1.3-8 0v11.8c2.7-1.3 5.3-1.3 8 0z"/></svg>
+    <span>AjanDB</span>
+  </div>
+  <h1>Sign in</h1>
+  <p>Type the tester password you were given.</p>
+  {error}
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <input type="hidden" name="next" value="{next}">
+  <button type="submit">Sign in</button>
+</form>
+</body>
+</html>
+"""
+
+
+def _sign_in_page(next_path: str = "/", error: str = "", status_code: int = 401) -> HTMLResponse:
+    # {error} first: `next` comes from the request, and a "{error}" inside it
+    # must stay text, not become markup inside the value="" attribute.
+    body = _SIGN_IN_PAGE.replace(
+        "{error}", f'<p class="error" role="alert">{html.escape(error)}</p>' if error else "").replace(
+        "{next}", html.escape(_safe_next(next_path)))
+    return HTMLResponse(body, status_code=status_code)
+
+
 @app.middleware("http")
 async def require_tester_password(request: Request, call_next):
-    """When AJANDB_PASSWORD is set (deploy.sh sets one whenever it opens a
-    public tunnel), every request - pages, API, images - needs it, via the
-    browser's own HTTP Basic sign-in box (any username). This app has no user
-    accounts, and a shared link would otherwise expose the whole library,
-    deleting included, plus whatever API key the server holds. Read per
-    request, not at import, so tests can set it with monkeypatch."""
-    password = os.environ.get("AJANDB_PASSWORD")
-    if password:
-        supplied = ""
-        header = request.headers.get("authorization", "")
-        if header.lower().startswith("basic "):
-            try:
-                supplied = base64.b64decode(header[6:]).decode("utf-8").partition(":")[2]
-            except (ValueError, UnicodeDecodeError):
-                pass  # malformed header - treated as no password
-        if not secrets.compare_digest(supplied.encode(), password.encode()):
-            return Response("AjanDB: password required.", status_code=401,
-                            headers={"WWW-Authenticate": 'Basic realm="AjanDB", charset="UTF-8"'})
-    return await call_next(request)
+    """See "Tester password" above. Deliberately no WWW-Authenticate header on
+    the 401s: it's what makes a browser pop up its own sign-in box, the one
+    that didn't show in some browsers - and would also pop up mid-session
+    over the app if an API call were turned away."""
+    password = _tester_password()
+    if not password or request.url.path in _OPEN_PATHS or _signed_in(request, password):
+        return await call_next(request)
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        # A page being opened: show the sign-in form, which comes back here.
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return _sign_in_page(target)
+    return JSONResponse({"detail": "Not signed in - reload the page and sign in."}, status_code=401)
+
+
+@app.get("/login")
+def sign_in_form(next: str = "/"):
+    if not _tester_password():
+        return RedirectResponse(_safe_next(next), status_code=303)  # nothing to sign in to
+    return _sign_in_page(next, status_code=200)
+
+
+@app.post("/login")
+async def sign_in(request: Request):
+    form = await request.form()
+    target = _safe_next(form.get("next"))
+    password = _tester_password()
+    if not password:
+        return RedirectResponse(target, status_code=303)
+    supplied = str(form.get("password") or "")
+    if not secrets.compare_digest(supplied.encode(), password.encode()):
+        await asyncio.sleep(0.5)  # makes guessing slower, without holding up anyone else
+        return _sign_in_page(target, error="That password isn't right - try again.")
+    response = RedirectResponse(target, status_code=303)
+    # Secure when the browser came in over HTTPS (Caddy or a tunnel in front
+    # of this server says so); plain http only for a local test.
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(_AUTH_COOKIE, _auth_token(password), max_age=_AUTH_COOKIE_MAX_AGE,
+                        httponly=True, samesite="lax", secure=https, path="/")
+    return response
 
 
 # A second line of defence behind the frontend's escaping (see
@@ -524,6 +661,19 @@ def review_approve(session_id: str, req: ReviewApproveRequest):
         raise HTTPException(422, f"Failed to convert the next page: {e}")
 
 
+@app.get("/api/review/{session_id}/saved-page")
+def review_saved_page(session_id: str, before: int):
+    """An earlier page of this review that's already saved - the last one
+    before page `before` - with its scan, to look at or correct (see
+    review.saved_page). The page waiting for approval stays waiting."""
+    try:
+        return review.saved_page(session_id, before)
+    except KeyError:
+        raise HTTPException(404, "Unknown review session")
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
 @app.post("/api/review/{session_id}/skip")
 def review_skip(session_id: str):
     try:
@@ -813,7 +963,15 @@ def resume_book_review(book_id: int, req: ResumeReviewRequest):
         raise HTTPException(503, str(e))
 
 
+def _for_export(chunks: list[dict]) -> list[dict]:
+    """The pages as they should leave the app - without the handwriting
+    crops and "(draft transcription)" labels older conversions left in
+    (see convert.without_review_clutter)."""
+    return [{**c, "markdown": convert.without_review_clutter(c["markdown"])} for c in chunks]
+
+
 def _book_to_markdown(chunks: list[dict]) -> str:
+    chunks = _for_export(chunks)
     first = chunks[0]
     lines = [
         f"# {first['source_filename']}", "",
@@ -905,7 +1063,7 @@ def export_book_docx(book_id: int):
         raise HTTPException(409, "Mark this book ready for publish first.")
     filename = os.path.splitext(chunks[0]["source_filename"])[0] + ".docx"
     return Response(
-        content=book_docx.book_to_docx(chunks),
+        content=book_docx.book_to_docx(_for_export(chunks)),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": _content_disposition(filename)},
     )
@@ -926,7 +1084,7 @@ def export_book_docx_draft(book_id: int):
         raise HTTPException(404, "Book not found")
     filename = os.path.splitext(chunks[0]["source_filename"])[0] + "_draft.docx"
     return Response(
-        content=book_docx.book_to_docx(chunks, draft=True),
+        content=book_docx.book_to_docx(_for_export(chunks), draft=True),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": _content_disposition(filename)},
     )

@@ -1403,18 +1403,33 @@ mark.confidence-mid { background: var(--confidence-mid); }
   pointer-events: none;
 }
 
+/* Outlines only, never a fill: the handwriting under a doubtful part has to
+   stay readable. (A see-through fill per doubtful word stacked up - a
+   handwritten block with five doubtful words came out 90% covered, and a
+   tester couldn't read the slip.) A thin white edge keeps an outline visible
+   on a dark scan; the one holding the current part is drawn thicker. */
 .scan-box {
   position: absolute;
   box-sizing: border-box;
   border: 2px solid;
   border-radius: 3px;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
   pointer-events: auto;
   cursor: pointer;
 }
-.scan-box-unread { border-color: var(--confidence-unread-line); background: var(--confidence-unread); }
-.scan-box-low { border-color: var(--confidence-low-line); background: var(--confidence-low); }
-.scan-box-mid { border-color: var(--confidence-mid-line); background: var(--confidence-mid); }
-.scan-box:hover { filter: brightness(0.85); }
+.scan-box-unread { border-color: var(--confidence-unread-line); }
+.scan-box-low { border-color: var(--confidence-low-line); }
+.scan-box-mid { border-color: var(--confidence-mid-line); }
+.scan-box:hover,
+.scan-box.is-current { border-width: 3px; }
+.scan-box-unread.is-current { box-shadow: 0 0 0 1px #fff, 0 0 0 5px rgba(122, 92, 199, 0.35); }
+.scan-box-low.is-current { box-shadow: 0 0 0 1px #fff, 0 0 0 5px rgba(224, 75, 75, 0.35); }
+.scan-box-mid.is-current { box-shadow: 0 0 0 1px #fff, 0 0 0 5px rgba(245, 166, 35, 0.4); }
+/* "Hide marks": the scan as it was scanned. Invisible rather than display:
+   none, so the outlines still have a place on screen and "Next part" can
+   still scroll the scan to the part (focusUncertainPart measures them). */
+.review-image-viewport.marks-hidden .review-scan-boxes { visibility: hidden; }
 
 .scan-box.pulse { animation: scan-box-pulse 0.9s ease-out 2; }
 @keyframes scan-box-pulse {
@@ -1674,6 +1689,17 @@ mark.qna-unsure {
 
 .model-hint { margin: 0.4rem 0 0; }
 .model-hint:empty { display: none; }
+/* "For handwritten pages, pick ..." - under the Data Store model picker
+   when the chosen model isn't one to read handwriting with. */
+.model-warning {
+  margin: 0.5rem 0 0;
+  padding: 0.45rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 0.875rem;
+  font-weight: 550;
+}
 
 input[type="number"] { width: 5.5rem; }
 
@@ -2689,3 +2715,43 @@ button.btn-sm.icon-btn {
   .category-row .field { flex-direction: column; align-items: stretch; gap: 0.3rem; }
   .category-row .field input[type="text"] { min-width: 0; }
 }
+
+/* --- Going back to a page already saved (see openSavedPage in app.js) --- */
+.revisit-note {
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 0.9rem;
+  font-weight: 550;
+}
+#review-panel.is-revisiting .review-session { border-bottom-color: var(--info); }
+#review-prev-page-btn { flex: none; }
+
+/* --- "check": handwriting the vision model read - one part to compare with
+   the scan (see spanLevel in render.js). A quiet blue, lighter than the
+   doubtful-score colours: nothing is known to be wrong with it. --- */
+:root {
+  --confidence-check: rgba(42, 92, 153, 0.14);
+  --confidence-check-line: #2a5c99;
+  --confidence-check-text: #1f4a80;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --confidence-check: rgba(147, 184, 238, 0.2);
+    --confidence-check-line: #93b8ee;
+    --confidence-check-text: #cfe0fb;
+  }
+}
+mark.confidence-check { background: var(--confidence-check); }
+.markdown-preview mark.confidence-check { color: inherit; }
+.confidence-swatch.confidence-check { background: var(--confidence-check); border-color: var(--confidence-check-line); }
+.badge-confidence-check {
+  background: var(--confidence-check);
+  border-color: var(--confidence-check-line);
+  color: var(--confidence-check-text);
+}
+.scan-box-check { border-color: var(--confidence-check-line); }
+.scan-box-check.is-current { box-shadow: 0 0 0 1px #fff, 0 0 0 5px rgba(42, 92, 153, 0.3); }
+.confidence-layer mark.confidence-check.is-current { box-shadow: 0 0 0 2px var(--confidence-check-line); }

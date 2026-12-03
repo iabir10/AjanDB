@@ -303,6 +303,14 @@ def test_models_endpoint_lists_the_catalog_and_defaults(tmp_path, monkeypatch):
     # OpenAI shuts GPT-4o / GPT-4.1 down on 14 Jan 2027 - never offer them.
     assert not any(i.startswith(("gpt-4o", "gpt-4.1", "gpt-5")) for i in every_id)
     assert {"claude-fable-5-2", "gpt-6.2-astra"} <= every_id  # each provider's most capable
+    # The models to read handwriting with - the Data Store form names them
+    # when another is picked (GPT-6 Luna once kept only the pictures of a
+    # page's handwritten slips, which GPT-6.2 Sol read).
+    for provider in ("anthropic", "openai"):
+        assert body["models"][provider][0].get("handwriting") is True, provider  # the recommended one
+    handwriting = {m["id"] for entries in body["models"].values() for m in entries if m.get("handwriting")}
+    assert {"claude-fable-5-2", "gpt-6.2-astra"} <= handwriting
+    assert not handwriting & {"gpt-6-luna", "claude-haiku-5-5"}
     assert body["retiring"] and not any(main_module.models.is_retiring(i) for i in every_id)
 
 
@@ -1617,3 +1625,40 @@ def test_review_start_keeps_the_server_answering_while_page_1_converts(tmp_path,
 
     assert asyncio.run(two_testers()) == (200, 200)
     assert timeline["answered"] < timeline["ended"], "the other request waited for page 1"
+
+
+def test_exports_leave_out_the_handwriting_crops_and_draft_labels(tmp_path, monkeypatch):
+    """Pages converted before handwriting was kept as plain text still hold
+    the crop and its "(draft transcription)" label. No export carries them -
+    a tester asked whether they'd have to delete them by hand in Word."""
+    import io
+
+    import docx
+
+    client = _client(tmp_path, monkeypatch)
+    page = ("![handwriting](/images/0123456789abcdef01234567.jpg)\n\n"
+            "(draft transcription) กราบนมัสการพระอาจารย์\n\n"
+            "![handwriting](/images/89abcdef0123456789abcdef.jpg)")
+    conn = main_module.db.get_connection()
+    try:
+        main_module.db.insert_chunks(conn, "slips.pdf", "pdf", "QnA", [
+            {"page_number": 1, "markdown": page, "confidence": 70, "needs_review": False}], total_pages=1)
+    finally:
+        conn.close()
+    book_id = client.get("/api/books").json()[0]["id"]
+
+    md = client.get(f"/api/books/{book_id}/export").text
+    assert "กราบนมัสการพระอาจารย์" in md
+    assert "(draft transcription)" not in md
+    assert "0123456789abcdef01234567" not in md, "the crop of the part that was read is gone"
+    assert "89abcdef0123456789abcdef" in md, "the part nobody typed in stays"
+
+    draft = client.get(f"/api/books/{book_id}/export/docx-draft")
+    assert draft.status_code == 200
+    text = "\n".join(p.text for p in docx.Document(io.BytesIO(draft.content)).paragraphs)
+    assert "กราบนมัสการพระอาจารย์" in text and "(draft transcription)" not in text
+
+
+def test_saved_page_of_an_unknown_review_is_404(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    assert client.get("/api/review/no-such-session/saved-page?before=2").status_code == 404

@@ -75,11 +75,13 @@ test("the weak parts are outlined on the scan where the image really is, in the 
     ["100px", "0px", "500px", "700px"]);
   const boxes = overlay.children.map((b) => [b.className, b.style.left, b.style.top, b.style.width, b.style.height]);
   assert.deepEqual(boxes, [
+    // The repeated line's two occurrences share one place, so one outline -
+    // stacked outlines (they used to be fills) hid the scan underneath.
     ["scan-box scan-box-low", "10.00%", "20.00%", "80.00%", "5.00%"],
     ["scan-box scan-box-mid", "10.00%", "30.00%", "50.00%", "5.00%"],
-    ["scan-box scan-box-low", "10.00%", "20.00%", "80.00%", "5.00%"],  // the repeated line, second occurrence
     ["scan-box scan-box-unread", "10.00%", "60.00%", "40.00%", "10.00%"],
   ]);
+  assert.equal(overlay.children[0].dataset.indexes, "0,2");
   assert.match(app.$("review-badges").innerHTML, /1 part unreadable - image kept/);
   assert.match(app.$("review-markdown-confidence").innerHTML, /<mark class="confidence-unread">!\[handwriting\]/);
 });
@@ -272,6 +274,67 @@ test("a remembered model its provider is shutting down is dropped, with a note",
   app.$("upload-model-custom").value = "gpt-4.1-mini";
   await app.$("upload-model-custom").fire("input");
   assert.match(app.$("upload-model-hint").textContent, /gpt-4\.1-mini is being shut down/);
+});
+
+test("picking a model that isn't one for handwriting names the ones that are", async () => {
+  // As models.py marks them: each provider's recommended and most capable.
+  const catalog = {
+    ...CATALOG,
+    models: {
+      anthropic: [
+        { id: "claude-opus-5-5", label: "Claude Opus 5.5 (recommended)", description: "Messy pages.", handwriting: true },
+        { id: "claude-fable-5-2", label: "Claude Fable 5.2 (most capable)", description: "Hardest.", handwriting: true },
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (cheapest)", description: "Printed pages." },
+      ],
+      openai: [
+        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (recommended)", description: "Balanced.", handwriting: true },
+        { id: "gpt-6-luna", label: "GPT-6 Luna (cheapest)", description: "High volume." },
+      ],
+    },
+    defaults: { anthropic: "claude-opus-5-5", openai: "gpt-6.2-sol" },
+  };
+  const app = await setup({ "/api/models": catalog });
+  const note = app.$("upload-handwriting-note");
+  const model = app.$("upload-model-select");
+  const shown = () => !note.classList.contains("hidden");
+  assert.equal(shown(), false);  // Classical OCR: there's no model to pick
+
+  app.$("engine-vision").checked = true;
+  await app.$("engine-vision").fire("change");
+  assert.equal(shown(), false);  // the recommended model reads handwriting
+
+  model.value = "claude-haiku-5-5";
+  await model.fire("change");
+  assert.equal(shown(), true);
+  assert.equal(note.textContent, "For handwritten pages, pick Claude Opus 5.5 or Claude Fable 5.2 - " +
+    "other models may skip the handwriting and keep only a picture of it.");
+  assert.equal(app.$("upload-model-hint").textContent, "Printed pages.");  // the usual hint stays as it was
+
+  // Another provider names its own models (and starts on its recommended one).
+  app.$("upload-provider-select").value = "openai";
+  await app.$("upload-provider-select").fire("change");
+  assert.equal(shown(), false);
+  model.value = "gpt-6-luna";
+  await model.fire("change");
+  assert.match(note.textContent, /^For handwritten pages, pick GPT-6\.2 Sol - /);
+
+  model.value = "__custom__";  // nothing is known about a typed-in id
+  await model.fire("change");
+  assert.equal(shown(), false);
+  assert.equal(note.textContent, "");
+
+  model.value = "gpt-6-luna";
+  await model.fire("change");
+  app.$("engine-vision").checked = false;
+  app.$("engine-classical").checked = true;
+  await app.$("engine-classical").fire("change");
+  assert.equal(shown(), false);  // the picker isn't in use
+
+  // A list that marks no model for handwriting (an older server) says nothing.
+  const plain = await setup();
+  plain.$("engine-vision").checked = true;
+  await plain.$("engine-vision").fire("change");
+  assert.equal(plain.$("upload-handwriting-note").classList.contains("hidden"), true);
 });
 
 test("the hint dates the model list, so a stale list is noticed", async () => {

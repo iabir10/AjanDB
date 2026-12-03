@@ -7,7 +7,7 @@ const path = require("node:path");
 const {
   escapeHtml, renderHighlightedMarkdown, renderMarkdownWithImages, renderLabelChips,
   confidenceLevel, spanLevel, confidenceGroups, confidenceCounts, confidenceRanges,
-  renderConfidenceLayer, countOccurrences, embeddedImageUrl,
+  renderConfidenceLayer, scanRegions, countOccurrences, embeddedImageUrl,
   plural, formatBytes, fileKind, logProgress, cleanSnippet, renderMarkdownBlocks,
   bookMatches, bookStatusCounts, sortBooks,
 } = require(path.join(__dirname, "..", "..", "frontend", "render.js"));
@@ -41,11 +41,23 @@ test("confidenceGroups/Counts bucket a page's spans and skip the confident ones"
     { snippets: [], className: "confidence-unread" },
     { snippets: ["shaky line"], className: "confidence-low" },
     { snippets: ["so-so line"], className: "confidence-mid" },
+    { snippets: [], className: "confidence-check" },
   ]);
   assert.deepEqual(confidenceCounts("shaky line, so-so line, fine line, shaky line", spans),
-    { unread: 0, low: 2, mid: 1 });
-  assert.deepEqual(confidenceCounts("none of those", spans), { unread: 0, low: 0, mid: 0 });
-  assert.deepEqual(confidenceCounts(undefined, undefined), { unread: 0, low: 0, mid: 0 });
+    { unread: 0, low: 2, mid: 1, check: 0 });
+  assert.deepEqual(confidenceCounts("none of those", spans), { unread: 0, low: 0, mid: 0, check: 0 });
+  assert.deepEqual(confidenceCounts(undefined, undefined), { unread: 0, low: 0, mid: 0, check: 0 });
+});
+
+test("handwriting the vision model read is a part to compare with the scan, or weak if its score is", () => {
+  assert.equal(spanLevel({ text: "ขอบพระคุณครับ", confidence: 97, kind: "handwriting-read" }), "check");
+  assert.equal(spanLevel({ text: "ขอบพระคุณครับ", confidence: null, kind: "handwriting-read" }), "check");
+  assert.equal(spanLevel({ text: "ขอบพระคุณครับ", confidence: 70, kind: "handwriting-read" }), "mid");
+  assert.equal(spanLevel({ text: "ขอบพระคุณครับ", confidence: 40, kind: "handwriting-read" }), "low");
+  assert.equal(spanLevel({ text: "typed text", confidence: 97, kind: "text" }), "", "ordinary confident text stays unmarked");
+  const text = ["Dear teacher", "Thank you"].join("\n\n");
+  assert.deepEqual(confidenceCounts(text, [{ text: "Dear teacher", confidence: 95, kind: "handwriting-read" }]),
+    { unread: 0, low: 0, mid: 0, check: 1 });
 });
 
 test("weak spans render as a translucent tint, with the text still escaped", () => {
@@ -268,4 +280,23 @@ test("sortBooks: newest first, by name (numbers in order), or most to review fir
   assert.deepEqual(sortBooks(BOOKS, "review").map((b) => b.id), [3, 4, 2, 1]);
   assert.equal(sortBooks(BOOKS, "name")[1], BOOKS[3], "the same objects, in a new array");
   assert.deepEqual(BOOKS.map((b) => b.id), [1, 2, 3, 4], "the input isn't reordered");
+});
+
+test("scanRegions draws one outline per place, in the colour of its worst part", () => {
+  const block = [0.1, 0.2, 0.9, 0.4];  // a handwritten block: its doubtful words all carry its box
+  const parts = [
+    { start: 0, end: 5, level: "unread", box: block },
+    { start: 9, end: 14, level: "low", box: block },
+    { start: 20, end: 25, level: "mid", box: [0.1, 0.5, 0.9, 0.6] },
+    { start: 30, end: 35, level: "low", box: block.map((v) => v + 0.00001) },  // the same place, rounding aside
+    { start: 40, end: 45, level: "low", box: null },  // no place on the page: no outline
+  ];
+  assert.deepEqual(scanRegions(parts), [
+    { box: block, level: "unread", indexes: [0, 1, 3] },
+    { box: [0.1, 0.5, 0.9, 0.6], level: "mid", indexes: [2] },
+  ]);
+  assert.equal(scanRegions([{ level: "mid", box: block }, { level: "low", box: block }])[0].level, "low",
+    "a worse part later in the block still sets the colour");
+  assert.deepEqual(scanRegions([]), []);
+  assert.deepEqual(scanRegions(null), []);
 });

@@ -28,8 +28,8 @@
 #   bash deploy.sh --no-password       # share with NO password - anyone with
 #                                       #   the link can read and delete everything
 # The link and password are printed in a box once the tunnel is up. Testers
-# open the link and type the password into the browser's sign-in box (any
-# username). The link changes on every run; the password doesn't. A password
+# open the link and type the password into the app's sign-in page. The
+# link changes on every run; the password doesn't. A password
 # set with --password also applies with --no-tunnel (handy to try it locally).
 #
 # Flags (either target): --no-pull skips `git pull`. --no-tunnel (local
@@ -198,7 +198,7 @@ deploy_local() {
     echo "    no tunnel to drop or debug."
     echo "    On a Chromebook (Linux), if localhost doesn't load, try"
     echo "    http://penguin.linux.test:$PORT/ instead."
-    [ -n "${AJANDB_PASSWORD:-}" ] && echo "    It asks for the tester password (any username) - see webapp/.env."
+    [ -n "${AJANDB_PASSWORD:-}" ] && echo "    It asks for the tester password - see webapp/.env."
     echo "    Stop the server with: kill $UVICORN_PID   (or: pkill -f 'uvicorn backend.main:app')"
     return 0
   fi
@@ -272,7 +272,7 @@ deploy_local() {
   echo "   Share with testers"
   echo "     Link:      $TUNNEL_URL"
   if [ -n "${AJANDB_PASSWORD:-}" ]; then
-    echo "     Password:  $AJANDB_PASSWORD    (any username)"
+    echo "     Password:  $AJANDB_PASSWORD"
   else
     echo "     Password:  NONE - anyone with the link can see and delete"
     echo "                everything. Re-run without --no-password to add one."

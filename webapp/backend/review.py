@@ -67,6 +67,39 @@ def _get_session(session_id: str) -> dict:
     return session
 
 
+def saved_page(session_id: str, before: int) -> dict:
+    """The last page of this session's book saved before page `before` -
+    approved in this session or an earlier one (a resumed book) - with its
+    scan, so a reviewer can go back to a page approved by mistake and
+    correct it (the frontend saves the correction with PUT
+    /api/documents/{doc_id}). Changes nothing in the session itself: the page
+    waiting for approval stays waiting. Raises KeyError for an unknown
+    session, LookupError when nothing before `before` was saved (page 1, or
+    every earlier page skipped)."""
+    session = _get_session(session_id)
+    conn = db.get_connection()
+    try:
+        row = db.get_saved_page_before(conn, session["filename"], session["total_pages"], before)
+    finally:
+        conn.close()
+    if row is None:
+        raise LookupError(f"Nothing before page {before} has been saved yet.")
+    tmp_pdf = convert.extract_single_page_pdf(session["pdf_path"], row["page_number"] - 1)
+    try:
+        png_bytes = convert.render_page_preview(tmp_pdf, 0)
+    finally:
+        os.unlink(tmp_pdf)
+    return {
+        "page_number": row["page_number"],
+        "doc_id": row["id"],
+        "markdown": row["markdown"],
+        "confidence": row["confidence"],
+        "needs_review": bool(row["needs_review"]),
+        "typos": spellcheck.find_thai_typos(row["markdown"]),
+        "image_base64": base64.b64encode(png_bytes).decode("ascii"),
+    }
+
+
 def _cleanup(session_id: str, session: dict):
     if os.path.exists(session["pdf_path"]):
         os.unlink(session["pdf_path"])

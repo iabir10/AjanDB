@@ -22,6 +22,11 @@ PROVIDERS = [
 # First entry per provider is that provider's default. `label` is what the
 # dropdown shows (kept short so the picker fits beside its label);
 # `description` is the one-line "when to pick this" hint shown under it.
+# `handwriting: True` marks the models to use for handwritten pages - each
+# provider's recommended and most capable one. Picking any other model shows
+# a note naming these (the Data Store form): on 3 Dec 2026, GPT-6 Luna read
+# none of a test page's handwritten Thai slips (it kept only their pictures)
+# while GPT-6.2 Sol read them all.
 #
 # Checked against the providers' own model pages on CATALOG_CHECKED (prices
 # are USD per million input / output tokens). Every entry takes image input.
@@ -30,9 +35,9 @@ PROVIDERS = [
 CATALOG_CHECKED = "2026-11-28"
 MODELS = {
     "anthropic": [
-        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (recommended)",
+        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (recommended)", "handwriting": True,
          "description": "Very accurate on messy, faded or handwritten pages - $4 / $20."},
-        {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (most capable)",
+        {"id": "claude-fable-5-2", "label": "Claude Fable 5.2 (most capable)", "handwriting": True,
          "description": "Anthropic's most capable model, for the hardest pages - slower, $8 / $40."},
         {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (faster)",
          "description": "Faster, at half Opus's price - good on clean printed pages. $2 / $10."},
@@ -40,9 +45,9 @@ MODELS = {
          "description": "Fastest and cheapest - fine for clean, simple printed pages. $0.10 / $0.50."},
     ],
     "openai": [
-        {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol (recommended)",
+        {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol (recommended)", "handwriting": True,
          "description": "OpenAI's balanced flagship - accuracy and cost for everyday work. $2 / $10."},
-        {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra (most capable)",
+        {"id": "gpt-6.2-astra", "label": "GPT-6.2 Astra (most capable)", "handwriting": True,
          "description": "OpenAI's most capable model, for the hardest pages - $8 / $40."},
         {"id": "gpt-6.1-terra", "label": "GPT-6.1 Terra (fast)",
          "description": "Fast and efficient, built for visual work - $1 / $5."},

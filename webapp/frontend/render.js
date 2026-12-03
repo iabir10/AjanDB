@@ -158,19 +158,24 @@ function confidenceLevel(confidence) {
 
 // A region the engine couldn't read at all (kept as an image for a human to
 // transcribe) is its own level, "unread" - the most review-worthy kind.
+// Handwriting the vision model did read (kind "handwriting-read", see
+// convert._merge_transcribed_handwriting) is the least: a weak score still
+// shows as low/mid, and otherwise it's "check" - compare it with the scan.
+// Worst first.
 const UNREADABLE_KINDS = new Set(["uncertain", "handwriting"]);
-const CONFIDENCE_LEVELS = ["unread", "low", "mid"];
+const CONFIDENCE_LEVELS = ["unread", "low", "mid", "check"];
 
 function spanLevel(span) {
   if (!span || !span.text) return "";
   if (UNREADABLE_KINDS.has(span.kind)) return "unread";
+  if (span.kind === "handwriting-read") return confidenceLevel(span.confidence) || "check";
   return confidenceLevel(span.confidence);
 }
 
 // Highlight groups (for renderHighlightedMarkdown) from a page's spans, one
 // per level, worst first so a span listed twice can't be downgraded.
 function confidenceGroups(spans) {
-  const byLevel = { unread: [], low: [], mid: [] };
+  const byLevel = { unread: [], low: [], mid: [], check: [] };
   for (const span of spans || []) {
     const level = spanLevel(span);
     if (level) byLevel[level].push(String(span.text));
@@ -178,11 +183,11 @@ function confidenceGroups(spans) {
   return CONFIDENCE_LEVELS.map((level) => ({ snippets: byLevel[level], className: `confidence-${level}` }));
 }
 
-// {unread, low, mid} counts of the weak parts actually present in `text`,
+// {unread, low, mid, check} counts of the weak parts actually present in `text`,
 // for the badges above the editor - counted by occurrence, the same way the
 // "next uncertain part" button steps through them, so the two always agree.
 function confidenceCounts(text, spans) {
-  const counts = { unread: 0, low: 0, mid: 0 };
+  const counts = { unread: 0, low: 0, mid: 0, check: 0 };
   for (const range of confidenceRanges(text || "", spans)) counts[range.level] += 1;
   return counts;
 }
@@ -228,6 +233,28 @@ function renderConfidenceLayer(text, ranges, currentIndex = -1) {
     last = range.end;
   });
   return html + escapeHtml(text.slice(last));
+}
+
+// The outlines to draw on the scan for `parts` (from confidenceRanges): one
+// per place, not one per part. The vision model's doubtful words each carry
+// their whole block's box, and a see-through fill per word stacked up until
+// a handwritten block was solid red - a tester couldn't read the slip
+// underneath. Each region keeps the indexes (into `parts`) of the parts it
+// covers, in reading order, and takes the colour of the worst of them.
+function scanRegions(parts) {
+  const regions = new Map();
+  (parts || []).forEach((part, index) => {
+    if (!Array.isArray(part.box) || part.box.length !== 4) return;
+    const key = part.box.map((v) => Number(v).toFixed(4)).join(",");
+    const region = regions.get(key);
+    if (!region) {
+      regions.set(key, { box: part.box, level: part.level, indexes: [index] });
+      return;
+    }
+    region.indexes.push(index);
+    if (CONFIDENCE_LEVELS.indexOf(part.level) < CONFIDENCE_LEVELS.indexOf(region.level)) region.level = part.level;
+  });
+  return [...regions.values()];
 }
 
 // How many times `needle` occurs in `text` (non-overlapping), for Find &
@@ -423,7 +450,7 @@ if (typeof module !== "undefined" && module.exports) {
     renderLabelChips, EMBEDDED_IMAGE_LINK_RE, apiKeyProblem,
     CONFIDENCE_LOW_BELOW, CONFIDENCE_MID_BELOW, CONFIDENCE_LEVELS,
     confidenceLevel, spanLevel, confidenceGroups, confidenceCounts, confidenceRanges,
-    renderConfidenceLayer, countOccurrences, embeddedImageUrl,
+    renderConfidenceLayer, scanRegions, countOccurrences, embeddedImageUrl,
     plural, formatBytes, fileKind, logProgress, cleanSnippet, renderInlineMarkdown, renderMarkdownBlocks,
     bookMatches, bookStatusCounts, sortBooks,
   };
