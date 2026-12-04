@@ -126,7 +126,18 @@ def init_db(conn: sqlite3.Connection):
         );
         """
     )
+    # Added after the first release: which provider/model reads a QnA
+    # document's slips (NULL on older documents = Claude Opus 5.5, the only
+    # model QnA used before it had a picker).
+    _add_missing_columns(conn, "qna_documents", {"provider": "TEXT", "model": "TEXT"})
     conn.commit()
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]):
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, declaration in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
 
 def _book_has_rows(conn: sqlite3.Connection, source_filename: str, total_pages: int) -> bool:
@@ -583,12 +594,15 @@ def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
 # fields, not one markdown blob, and a slip that's still waiting for a human
 # check shouldn't show up in Data Search as if it were finished text.
 
-def create_qna_document(conn: sqlite3.Connection, source_filename: str, total_pages: int) -> int:
+def create_qna_document(conn: sqlite3.Connection, source_filename: str, total_pages: int,
+                        provider: str | None = None, model: str | None = None) -> int:
     """Creates the document plus one 'pending' row per page, so the page list
-    is complete from the start and transcription can fill it in any order."""
+    is complete from the start and transcription can fill it in any order.
+    `provider`/`model` read every page (see qna.transcribe_document)."""
     cur = conn.execute(
-        "INSERT INTO qna_documents (source_filename, total_pages, created_at) VALUES (?, ?, ?)",
-        (source_filename, total_pages, datetime.now(timezone.utc).isoformat()),
+        "INSERT INTO qna_documents (source_filename, total_pages, created_at, provider, model) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (source_filename, total_pages, datetime.now(timezone.utc).isoformat(), provider, model),
     )
     document_id = cur.lastrowid
     conn.executemany(
@@ -602,7 +616,7 @@ def create_qna_document(conn: sqlite3.Connection, source_filename: str, total_pa
 def list_qna_documents(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT d.id, d.source_filename, d.total_pages, d.created_at,
+        SELECT d.id, d.source_filename, d.total_pages, d.created_at, d.provider, d.model,
                SUM(p.status = 'pending') AS pending, SUM(p.status = 'review') AS review,
                SUM(p.status = 'done') AS done, SUM(p.status = 'error') AS error
         FROM qna_documents d JOIN qna_pages p ON p.document_id = d.id

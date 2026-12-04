@@ -3,16 +3,18 @@ QnA: handwritten question slips (Thai/English) -> reviewed text.
 
 A separate flow from Data Store's page-by-page review, built for one specific
 kind of document: scanned slips that lay practitioners hand to a teacher,
-usually one question per page. Every page is transcribed by Claude up front
-(in the background), then a person checks each page against its scan at their
+usually one question per page. Every page is transcribed up front (in the
+background) by the model picked at upload - Claude, GPT or Grok, Claude Opus
+5.5 by default - then a person checks each page against its scan at their
 own pace and marks it done. Nothing is final until a human has looked at it,
 so pages carry a status - pending (not transcribed yet), review (transcribed,
 waiting for a person), done (checked), error (transcription failed, retryable).
 
 Why not reuse the vision engine (pipeline/vision_ocr.py)? Its JSON output is
 hand-formatted by the model and has needed two repair heuristics already (see
-CONTEXT.md "Vision-LLM JSON repair"); this uses the API's own structured
-output instead, so the response always matches PageTranscription. It also
+CONTEXT.md "Vision-LLM JSON repair"); this uses each API's own structured
+output instead (Anthropic's messages.parse, the Responses API's parse for
+OpenAI and xAI), so the response always matches PageTranscription. It also
 asks for things the generic engine doesn't: the writer's line breaks kept
 exactly (so a reviewer can compare line by line), spelling corrected with
 every fix listed, and uncertain words marked inline as ⟦word?⟧.
@@ -32,17 +34,23 @@ from typing import Literal
 
 import anthropic
 import numpy as np
+import openai
 import pymupdf as fitz
 from docx import Document
 from docx.shared import Cm, Pt
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, models, responses_api
 
 QNA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "qna")
 
-MODEL = "claude-opus-5-5"
+DEFAULT_PROVIDER = "anthropic"
+MODEL = models.DEFAULT_MODEL_BY_PROVIDER["anthropic"]  # the default reader, and older documents' only one
+# Room for the answer plus the reasoning in front of it: OpenAI counts both
+# against this limit and suggests keeping 25,000 free; xAI counts only the
+# answer. Only tokens actually generated are billed.
+RESPONSES_MAX_OUTPUT_TOKENS = 25000
 RENDER_DPI = 200            # the slips were scanned at 200 dpi, so rendering higher adds nothing
 FULL_PAGE_MAX_SIDE = 1400   # the full page is only context for the model, so a smaller copy is enough
 CONCURRENT_PAGES = 4        # pages transcribed at once - faster than one by one, gentle on rate limits
@@ -165,20 +173,28 @@ def pdf_page_count(pdf_path: str) -> int:
 
 # --- Transcription ---
 
-def _image_block(path: str, max_side: int | None = None) -> dict:
+def _image_data(path: str, max_side: int | None = None) -> str:
+    """A page image as base64 JPEG, shrunk to `max_side` if given."""
     image = Image.open(path).convert("RGB")
     if max_side:
         image.thumbnail((max_side, max_side))
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=90)
-    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                        "data": base64.standard_b64encode(buffer.getvalue()).decode()}}
+    return base64.standard_b64encode(buffer.getvalue()).decode()
 
 
-def _call_claude(full_page: dict, crop: dict, api_key: str | None) -> dict:
+# Claude models the catalog lists: each takes `effort` (checked 3 Dec 2026),
+# which a model id typed in elsewhere might not.
+_CLAUDE_EFFORT_MODELS = frozenset(e["id"] for e in models.MODELS["anthropic"])
+
+
+def _call_claude(full_page: str, crop: str, api_key: str | None, model: str = MODEL) -> dict:
+    def image(data):
+        return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
+
     client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
-    response = client.beta.messages.parse(
-        model=MODEL,
+    request = dict(
+        model=model,
         max_tokens=16000,
         # The instructions are identical for every page, so they're cached: an
         # explicit breakpoint at the end of the shared part, not top-level
@@ -186,28 +202,89 @@ def _call_claude(full_page: dict, crop: dict, api_key: str | None) -> dict:
         # images - unique per request, so every call would pay the cache-write
         # premium on them and nothing would ever be read back.
         system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-        output_config={"effort": "high"},  # careful reading matters more than speed here
-        # If a page is ever declined by mistake, the API retries it on another model.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
         messages=[{"role": "user", "content": [
-            {"type": "text", "text": "Full scanned page:"}, full_page,
-            {"type": "text", "text": "Enlarged crop of the handwriting:"}, crop,
+            {"type": "text", "text": "Full scanned page:"}, image(full_page),
+            {"type": "text", "text": "Enlarged crop of the handwriting:"}, image(crop),
             {"type": "text", "text": "Transcribe this page."},
         ]}],
         output_format=PageTranscription,
     )
+    if model in _CLAUDE_EFFORT_MODELS:
+        request["output_config"] = {"effort": "high"}  # careful reading matters more than speed here
+    if model in models.CLAUDE_FALLBACK_MODELS:
+        # If a page is ever declined by mistake, the API retries it on another model.
+        request.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    response = client.beta.messages.parse(**request)
     if response.stop_reason == "refusal" or response.parsed_output is None:
         raise RuntimeError(f"no transcription returned (stop_reason={response.stop_reason})")
     return {**response.parsed_output.model_dump(),
-            "_meta": {"model": response.model, "input_tokens": response.usage.input_tokens,
+            "_meta": {"provider": "anthropic", "model": response.model,
+                      "input_tokens": response.usage.input_tokens,
                       "output_tokens": response.usage.output_tokens,
                       "cache_creation_input_tokens": response.usage.cache_creation_input_tokens,
                       "cache_read_input_tokens": response.usage.cache_read_input_tokens}}
 
 
+# OpenAI's listed models all take a "high" reasoning effort; xAI's are left
+# on their own defaults (Grok 4.7 already reasons at "high", and Grok 4.3
+# accepts a narrower set - docs.x.ai, 3 Dec 2026).
+_OPENAI_EFFORT_MODELS = frozenset(e["id"] for e in models.MODELS["openai"])
+
+
+def _call_responses(provider: str, full_page: str, crop: str, api_key: str | None, model: str) -> dict:
+    """GPT or Grok, through the Responses API (see responses_api.py) with
+    PageTranscription as the structured output."""
+    request = dict(
+        model=model,
+        instructions=SYSTEM_PROMPT,
+        input=[{"role": "user", "content": [
+            {"type": "input_text", "text": "Full scanned page:"}, responses_api.image(full_page),
+            {"type": "input_text", "text": "Enlarged crop of the handwriting:"}, responses_api.image(crop),
+            {"type": "input_text", "text": "Transcribe this page."},
+        ]}],
+        text_format=PageTranscription,
+        max_output_tokens=RESPONSES_MAX_OUTPUT_TOKENS,
+        store=False,  # the slips are private - see responses_api.py
+    )
+    if provider == "openai" and model in _OPENAI_EFFORT_MODELS:
+        request["reasoning"] = {"effort": "high"}
+    response = responses_api.client(provider, api_key).responses.parse(**request)
+    responses_api.check_finished(response, model, "to transcribe this page")
+    parsed = response.output_parsed
+    if parsed is None:
+        raise RuntimeError(f"no transcription returned (status={response.status})")
+    usage = response.usage
+    return {**parsed.model_dump(),
+            "_meta": {"provider": provider, "model": response.model or model,
+                      "input_tokens": getattr(usage, "input_tokens", None),
+                      "output_tokens": getattr(usage, "output_tokens", None)}}
+
+
+def _call_model(provider: str, model: str, full_page: str, crop: str, api_key: str | None) -> dict:
+    if provider == "anthropic":
+        return _call_claude(full_page, crop, api_key, model=model)
+    return _call_responses(provider, full_page, crop, api_key, model)
+
+
+def document_reader(document: dict) -> tuple[str, str]:
+    """(provider, model) that read `document`'s pages - older documents,
+    from before QnA had a model picker, were all read by Claude Opus 5.5."""
+    provider = document.get("provider") or DEFAULT_PROVIDER
+    return provider, document.get("model") or models.DEFAULT_MODEL_BY_PROVIDER[provider]
+
+
+def reader_name(document_id: int) -> str:
+    """The reading model's short name, for progress messages."""
+    conn = db.get_connection()
+    try:
+        document = db.get_qna_document(conn, document_id)
+    finally:
+        conn.close()
+    return models.display_name(*document_reader(document or {}))
+
+
 def to_fields(result: dict) -> dict:
-    """Claude's structured answer -> the four plain-text fields a reviewer edits."""
+    """The model's structured answer -> the four plain-text fields a reviewer edits."""
     notes = [result.get("notes", "").strip()]
     if result.get("continues_from_previous"):
         notes.append("Continues from the previous page.")
@@ -235,15 +312,17 @@ def transcribe_document(document_id: int, api_key: str | None, log=print) -> tup
     conn = db.get_connection()
     try:
         pages = db.qna_pages_to_transcribe(conn, document_id)
+        provider, model = document_reader(db.get_qna_document(conn, document_id) or {})
     finally:
         conn.close()
 
     def work(page_number: int) -> bool:
         conn = db.get_connection()  # own connection - sqlite3 connections aren't shared across threads
         try:
-            result = _call_claude(
-                _image_block(image_path(document_id, page_number, "full"), FULL_PAGE_MAX_SIDE),
-                _image_block(image_path(document_id, page_number, "crop")), api_key)
+            result = _call_model(
+                provider, model,
+                _image_data(image_path(document_id, page_number, "full"), FULL_PAGE_MAX_SIDE),
+                _image_data(image_path(document_id, page_number, "crop")), api_key)
             fields = to_fields(result)
             saved = db.save_qna_transcription(
                 conn, document_id, page_number, ai_json=json.dumps(result, ensure_ascii=False), **fields)
@@ -254,7 +333,9 @@ def transcribe_document(document_id: int, api_key: str | None, log=print) -> tup
                 return True
             log(f"Page {page_number}: {fields['confidence']} confidence, {unsure_count(fields['text'])} unsure word(s)")
             return True
-        except (anthropic.APIError, RuntimeError) as e:
+        except (anthropic.APIError, openai.OpenAIError, RuntimeError, ValueError) as e:
+            # OpenAIError also covers the SDK's own parse errors (an answer cut
+            # off or filtered); ValueError, one that didn't match PageTranscription.
             db.set_qna_page_error(conn, document_id, page_number, str(e))
             log(f"Page {page_number}: FAILED - {e}")
             return False

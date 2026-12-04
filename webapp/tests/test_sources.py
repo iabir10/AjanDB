@@ -22,7 +22,11 @@ def test_save_then_load_roundtrips_pdf_and_settings(tmp_path):
     assert os.path.exists(saved_pdf_path)
     with open(saved_pdf_path, "rb") as f:
         assert f.read() == b"%PDF-fake-bytes"
-    assert saved_settings == settings
+    assert {k: v for k, v in saved_settings.items() if k in settings} == settings
+    # ...plus which book it is and when it was written, so Data Store can
+    # list it by name under Unfinished reviews.
+    assert (saved_settings["source_filename"], saved_settings["total_pages"]) == ("book.pdf", 5)
+    assert saved_settings["updated_at"]
     # the original upload's own file is untouched, not moved
     assert os.path.exists(pdf_path)
 

@@ -239,7 +239,8 @@ def test_cancel_keeps_already_saved_pages_and_cleans_up(tmp_path):
     result = review.cancel(session_id)
 
     assert result["total_saved"] == 1
-    assert result["log"][-1] == "Cancelled after page 2/3 (1 page(s) saved)"
+    assert result["log"][-1] == "Stopped at page 2/3 (1 page(s) saved, the page on screen kept as it was left)"
+    assert result["draft_kept"] is True
     assert not os.path.exists(session_pdf)
     with pytest.raises(KeyError):
         review._get_session(session_id)
@@ -802,13 +803,15 @@ def test_dpi_setting_survives_resume(tmp_path, monkeypatch):
                   "needs_review": False, "flagged_snippets": []}]
 
     monkeypatch.setattr(review.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
-    started = review.start(_session_pdf(tmp_path), "book.pdf", engine="vision",
+    started = review.start(_session_pdf(tmp_path), "book.pdf", engine="vision", category="Books",
                             provider="anthropic", api_key="fake-anthropic-key", dpi=400)
     review.cancel(started["session_id"])
 
-    review.resume("book.pdf", 3, api_key="fake-anthropic-key")
+    resumed = review.resume("book.pdf", 3, api_key="fake-anthropic-key")
+    assert resumed["page"]["from_draft"] and captured == [400]  # page 1 as it was left - not read again
+    review.approve(resumed["session_id"])
 
-    assert captured == [400, 400]  # original start, then resume - same dpi both times
+    assert captured == [400, 400]  # the next page is read at the original session's dpi
 
 
 # --- Thai dual-tokenizer divergence on disputed ensemble spans ---
@@ -921,6 +924,187 @@ def test_finishing_a_review_deletes_the_resumable_source(tmp_path):
     review.approve(session_id)  # page 3 -> done
 
     assert not sources.exists("book.pdf", 3)
+
+
+def test_finish_later_keeps_the_page_on_screen_as_it_was_left(tmp_path, monkeypatch):
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Notes")
+    review.approve(started["session_id"])  # page 1 saved, page 2 waiting
+    result = review.cancel(started["session_id"], markdown="Page two, corrected by hand.", needs_review=True)
+    assert result["draft_kept"] is True
+
+    reads = []
+    real_convert = review.convert.pdf_to_markdown
+    monkeypatch.setattr(review.convert, "pdf_to_markdown",
+                        lambda *args, **kwargs: reads.append(1) or real_convert(*args, **kwargs))
+    resumed = review.resume("book.pdf", 3)
+    page = resumed["page"]
+    assert reads == []  # shown as it was left - not read (and paid for) again
+    assert (page["page_number"], page["from_draft"]) == (2, True)
+    assert (page["markdown"], page["needs_review"]) == ("Page two, corrected by hand.", True)
+    assert page["image_base64"]  # its scan, drawn again from the kept file
+    assert any("Page 2/3: as it was left" in line for line in resumed["log"])
+
+    review.approve(resumed["session_id"])  # saves page 2 as corrected; page 3 is read now
+    assert reads == [1]
+    _, settings = sources.load("book.pdf", 3)
+    assert "draft" not in settings  # it was page 2's, and page 2 is saved
+    conn = db.get_connection()
+    try:
+        saved = conn.execute("SELECT markdown, needs_review FROM documents WHERE page_number = 2").fetchone()
+    finally:
+        conn.close()
+    assert (saved["markdown"], saved["needs_review"]) == ("Page two, corrected by hand.", 1)
+
+
+def test_finish_later_with_nothing_waiting_keeps_no_draft(tmp_path, monkeypatch):
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Notes")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the model is down")
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown", broken)
+    with pytest.raises(RuntimeError):
+        review.approve(started["session_id"])  # page 1 saved, page 2 failed to convert
+    assert review.cancel(started["session_id"])["draft_kept"] is False
+    _, settings = sources.load("book.pdf", 3)
+    assert "draft" not in settings
+
+
+def test_finish_later_during_an_approve_waits_for_the_next_page_and_keeps_it(tmp_path, monkeypatch):
+    """Finish later pressed while Approve is still reading the next page: it
+    waits, and that page - read and paid for - is what's kept, instead of the
+    session being torn down under the read."""
+    import threading
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Notes")
+    reading, release = threading.Event(), threading.Event()
+    real_convert = review.convert.pdf_to_markdown
+
+    def slow_convert(*args, **kwargs):
+        reading.set()
+        assert release.wait(10), "test never released the read"
+        return real_convert(*args, **kwargs)
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown", slow_convert)
+    approving = threading.Thread(target=review.approve, args=(started["session_id"],))
+    approving.start()
+    assert reading.wait(10)  # page 2 is being read
+
+    results = []
+    stopping = threading.Thread(target=lambda: results.append(review.cancel(started["session_id"])))
+    stopping.start()
+    stopping.join(0.3)
+    assert stopping.is_alive()  # Finish later waits for the read...
+
+    release.set()
+    approving.join(10)
+    stopping.join(10)
+    assert results and results[0]["draft_kept"] is True  # ...then keeps page 2
+    _, settings = sources.load("book.pdf", 3)
+    assert (settings["next_index"], settings["draft"]["page_index"]) == (1, 1)
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("read again")))
+    resumed = review.resume("book.pdf", 3)  # shown as kept - reading it again would raise
+    assert resumed["page"]["page_number"] == 2 and resumed["page"]["from_draft"] is True
+
+
+def test_a_failed_read_still_moves_the_resume_point_past_the_approved_page(tmp_path, monkeypatch):
+    started = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Notes")
+    real_convert = review.convert.pdf_to_markdown
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the model is down")
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown", broken)
+    with pytest.raises(RuntimeError):
+        review.approve(started["session_id"])  # page 1 saved; reading page 2 failed
+    review.cancel(started["session_id"])
+
+    _, settings = sources.load("book.pdf", 3)
+    assert settings["next_index"] == 1  # page 2 - not page 1, which is already saved
+    monkeypatch.setattr(review.convert, "pdf_to_markdown", real_convert)
+    assert review.resume("book.pdf", 3)["page"]["page_number"] == 2
+
+
+def test_resuming_a_review_still_open_takes_it_over_without_reading_again(tmp_path, monkeypatch):
+    """A reload leaves the old session open on the server; resuming the same
+    book closes it and shows the page it had waiting."""
+    old = review.start(_session_pdf(tmp_path), "book.pdf", langs="eng+tha", category="Notes")
+    review.approve(old["session_id"])  # page 2 waiting in the old session
+    assert review.open_books() == {("book.pdf", 3)}
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("read again")))
+    new = review.resume("book.pdf", 3)
+    assert new["page"]["page_number"] == 2
+    assert any("as it was waiting" in line for line in new["log"])
+    assert list(review._sessions) == [new["session_id"]]  # the old one is closed
+    with pytest.raises(KeyError):
+        review.approve(old["session_id"])
+
+
+def test_a_review_carried_on_by_someone_else_never_uses_the_first_persons_key(tmp_path, monkeypatch):
+    """User 1 starts with their key and finishes later; user 2 resumes with
+    theirs. Every page read after that is billed to user 2's key - user 1's
+    is never saved anywhere it could be picked up again."""
+    keys_used = []
+
+    def fake_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200):
+        keys_used.append(api_key)
+        return [{"page_number": 1, "markdown": "vision text", "confidence": 90.0,
+                 "needs_review": False, "flagged_snippets": []}]
+
+    monkeypatch.setattr(review.convert, "pdf_to_markdown_vision", fake_vision)
+    started = review.start(_session_pdf(tmp_path), "book.pdf", engine="vision", provider="xai",
+                           api_key="user-1-key", category="Notes")
+    review.cancel(started["session_id"], markdown="user 1's edits")
+    assert keys_used == ["user-1-key"]  # page 1, read for user 1
+
+    # Nothing kept for later holds the key.
+    pdf_path, _ = sources.load("book.pdf", 3)
+    with open(pdf_path[:-len(".pdf")] + ".json", encoding="utf-8") as f:
+        assert "user-1-key" not in f.read()
+
+    resumed = review.resume("book.pdf", 3, api_key="user-2-key")
+    assert keys_used == ["user-1-key"]  # the kept page: shown again, nobody billed
+    review.approve(resumed["session_id"])
+    assert keys_used == ["user-1-key", "user-2-key"]  # page 2: user 2's key
+
+    # Same when user 1's review is still open (say, in their browser) and
+    # user 2 takes it over: the page already read is reused, then user 2 pays.
+    review.resume("book.pdf", 3, api_key="user-3-key")
+    assert keys_used == ["user-1-key", "user-2-key"]
+    [session] = review._sessions.values()
+    assert session["api_key"] == "user-3-key"
+    review.approve(session["session_id"])
+    assert keys_used[-1] == "user-3-key"
+
+
+def test_unfinished_reviews_are_listed_by_name_newest_first(tmp_path):
+    older = review.start(_session_pdf(tmp_path, "a.pdf"), "older.pdf", langs="eng+tha", category="Notes")
+    review.cancel(older["session_id"])
+    time.sleep(0.01)  # distinct timestamps
+    newer = review.start(_session_pdf(tmp_path, "b.pdf"), "newer.pdf", langs="eng+tha", category="Notes")
+    review.approve(newer["session_id"])  # now on page 2 - still open, not finished later
+
+    entries = sources.list_resumable()
+    assert [(e["source_filename"], e["next_page"], e["has_draft"]) for e in entries] == [
+        ("newer.pdf", 2, False), ("older.pdf", 1, True)]
+    assert entries[1]["total_pages"] == 3 and entries[1]["engine"] == "classical"
+
+
+def test_unfinished_reviews_written_before_they_named_their_book_are_matched_to_the_library(tmp_path):
+    import json
+    review.cancel(review.start(_session_pdf(tmp_path), "legacy.pdf", langs="eng+tha", category="Notes")["session_id"])
+    pdf_path, settings = sources.load("legacy.pdf", 3)
+    json_path = pdf_path[:-len(".pdf")] + ".json"
+    with open(json_path, "w", encoding="utf-8") as f:  # as older versions wrote it: no name, no date
+        json.dump({k: v for k, v in settings.items()
+                   if k not in ("source_filename", "total_pages", "updated_at")}, f)
+
+    assert sources.list_resumable() == []  # can't be named, so not listed
+    [entry] = sources.list_resumable(known_books=[("legacy.pdf", 3), ("other.pdf", 9)])
+    assert (entry["source_filename"], entry["total_pages"], entry["has_draft"]) == ("legacy.pdf", 3, True)
 
 
 def test_resume_raises_when_nothing_is_resumable(tmp_path):

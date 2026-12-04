@@ -412,7 +412,7 @@ def pdf_to_markdown(pdf_path: str, langs: str = None, progress=None) -> list[dic
 def pdf_to_markdown_vision(pdf_path: str, provider: str = None, model: str = None,
                             api_key: str = None, dpi: int = VISION_DPI_DEFAULT, progress=None) -> list[dict]:
     """Same as pdf_to_markdown, but scanned pages go through a vision-LLM
-    (Claude or GPT-4o, see pipeline/vision_ocr.py) instead of local
+    (Claude, GPT or Grok, see pipeline/vision_ocr.py) instead of local
     Tesseract - better at messy real-world scans and non-Latin scripts, at
     the cost of a per-page API call. Needs an API key matching `provider`,
     either passed as `api_key` (e.g. typed into the frontend, browser-side

@@ -109,7 +109,13 @@ the environment:
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...   # for the Claude option
 export OPENAI_API_KEY=sk-...          # for the GPT option
+export XAI_API_KEY=...                # for the Grok option (console.x.ai)
 ```
+
+Grok is called through xAI's Responses API with `store: false`, so xAI doesn't keep the
+pages it reads (by default it keeps every response for 30 days). QnA reads its slips with
+whichever model is picked on that tab (Claude Opus 5.5 unless you change it); the document
+remembers it, so a retry uses the same model.
 
 Data Generation's **image** and **video** modes always need an OpenAI key specifically
 (Anthropic has no image-generation API) regardless of which provider the text modes are set

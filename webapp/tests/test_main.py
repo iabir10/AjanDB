@@ -171,6 +171,83 @@ def test_resolve_client_key_picks_matching_provider():
     assert resolve("anthropic", "sk-ant-ak", "sk-ok") == "sk-ant-ak"
     assert resolve("openai", "sk-ant-ak", "sk-ok") == "sk-ok"
     assert resolve("openai", "sk-ant-ak", None) is None
+    assert resolve("xai", "sk-ant-ak", "sk-ok", "xai-grok-key") == "xai-grok-key"
+    assert resolve("xai", "sk-ant-ak", "sk-ok") is None  # never another provider's key
+
+
+def test_unfinished_reviews_are_listed_resumed_and_discarded(tmp_path, monkeypatch):
+    import make_test_pdf
+    client = _client(tmp_path, monkeypatch)
+    built = make_test_pdf.build(str(tmp_path / "fixture.pdf"))
+    with open(built, "rb") as f:
+        started = client.post("/api/review/start", files={"file": ("slips.pdf", f, "application/pdf")},
+                              data={"engine": "classical", "langs": "eng+tha", "category": "Notes"})
+    assert started.status_code == 200, started.text
+
+    # Finish later, with the page on screen as the reviewer left it.
+    stopped = client.post(f"/api/review/{started.json()['session_id']}/cancel",
+                          json={"markdown": "Corrected by hand.", "needs_review": False})
+    assert stopped.status_code == 200 and stopped.json()["draft_kept"] is True
+
+    [entry] = client.get("/api/reviews/unfinished").json()
+    assert {k: entry[k] for k in ("source_filename", "total_pages", "next_page", "has_draft",
+                                  "pages_saved", "model_name", "open_now")} == {
+        "source_filename": "slips.pdf", "total_pages": 3, "next_page": 1, "has_draft": True,
+        "pages_saved": 0, "model_name": "Classical OCR", "open_now": False}
+
+    # Carried on from the list - nothing approved yet, so there's no book to resume from.
+    # A Classical OCR review needs no key, so a bad one in the browser doesn't matter.
+    resumed = client.post("/api/reviews/resume", json={"source_filename": "slips.pdf", "total_pages": 3,
+                                                       "anthropic_api_key": "not a key at all"})
+    assert resumed.status_code == 200, resumed.text
+    page = resumed.json()["page"]
+    assert (page["page_number"], page["markdown"], page["from_draft"]) == (1, "Corrected by hand.", True)
+    # Open now (say the browser was reloaded): listed as such.
+    assert client.get("/api/reviews/unfinished").json()[0]["open_now"] is True
+
+    # Finished later once more (no body: the kept page stays as it was), then let go.
+    assert client.post(f"/api/review/{resumed.json()['session_id']}/cancel").status_code == 200
+    assert client.post("/api/reviews/discard", json={"source_filename": "slips.pdf", "total_pages": 3}).status_code == 200
+    assert client.get("/api/reviews/unfinished").json() == []
+    for path in ("/api/reviews/discard", "/api/reviews/resume"):
+        assert client.post(path, json={"source_filename": "slips.pdf", "total_pages": 3}).status_code == 404
+
+
+def test_check_client_key_for_xai_catches_only_another_providers_key():
+    """xAI's docs give no key format, so any well-formed paste is accepted -
+    but an Anthropic or OpenAI key in the xAI field is caught."""
+    check = main_module._check_client_key
+    assert check("xai", "  xai-abc123 ") == "xai-abc123"
+    assert check("xai", "anything-without-spaces") == "anything-without-spaces"
+    with pytest.raises(main_module.InvalidClientKey, match="looks like an Anthropic key"):
+        check("xai", "sk-ant-api03-abc")
+    with pytest.raises(main_module.InvalidClientKey, match="looks like an OpenAI key"):
+        check("xai", "sk-proj-abc")
+    with pytest.raises(main_module.InvalidClientKey, match="The xAI key .* spaces or line breaks"):
+        check("xai", PASTED_TERMINAL_TEXT)
+
+
+def test_upload_with_grok_sends_the_xai_key(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    captured = {}
+
+    def fake_pdf_to_markdown_vision(pdf_path, provider=None, model=None, api_key=None, dpi=200, progress=None):
+        captured.update(provider=provider, model=model, api_key=api_key)
+        return [{"page_number": 1, "markdown": "vision text", "confidence": 90.0, "needs_review": False}]
+
+    monkeypatch.setattr(main_module.convert, "pdf_to_markdown_vision", fake_pdf_to_markdown_vision)
+    monkeypatch.setattr(main_module.categorize, "suggest_category", lambda *a, **kw: "Books")
+    import pymupdf as fitz
+    doc = fitz.open()
+    doc.new_page()
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    resp = _upload_and_wait(
+        client, files={"file": ("blank.pdf", pdf_bytes, "application/pdf")},
+        data={"engine": "vision", "provider": "xai", "model": "grok-4.3", "xai_api_key": "xai-browser-key",
+              "anthropic_api_key": "sk-ant-not-this-one"})
+    assert resp.status_code == 200, resp.text
+    assert captured == {"provider": "xai", "model": "grok-4.3", "api_key": "xai-browser-key"}
 
 
 PASTED_TERMINAL_TEXT = "Resolving deltas: 100% (12/12), done."
@@ -287,8 +364,8 @@ def test_upload_pdf_with_vision_engine_returns_503_without_api_key(tmp_path, mon
 def test_models_endpoint_lists_the_catalog_and_defaults(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     body = client.get("/api/models").json()
-    assert [p["id"] for p in body["providers"]] == ["anthropic", "openai"]
-    for provider in ("anthropic", "openai"):
+    assert [p["id"] for p in body["providers"]] == ["anthropic", "openai", "xai"]
+    for provider in ("anthropic", "openai", "xai"):
         ids = [m["id"] for m in body["models"][provider]]
         assert body["defaults"][provider] == ids[0]
         for entry in body["models"][provider]:
@@ -297,7 +374,7 @@ def test_models_endpoint_lists_the_catalog_and_defaults(tmp_path, monkeypatch):
             # belongs in the description shown under the picker.
             assert len(entry["label"]) <= 40, entry["label"]
             assert entry["description"], entry["id"]
-    assert body["defaults"] == {"anthropic": "claude-opus-5-5", "openai": "gpt-6.2-sol"}
+    assert body["defaults"] == {"anthropic": "claude-opus-5-5", "openai": "gpt-6.2-sol", "xai": "grok-4.7"}
     assert body["checked"]  # the list's age is shown under the picker
     every_id = {m["id"] for entries in body["models"].values() for m in entries}
     # OpenAI shuts GPT-4o / GPT-4.1 down on 14 Jan 2027 - never offer them.
@@ -306,11 +383,11 @@ def test_models_endpoint_lists_the_catalog_and_defaults(tmp_path, monkeypatch):
     # The models to read handwriting with - the Data Store form names them
     # when another is picked (GPT-6 Luna once kept only the pictures of a
     # page's handwritten slips, which GPT-6.2 Sol read).
-    for provider in ("anthropic", "openai"):
+    for provider in ("anthropic", "openai", "xai"):
         assert body["models"][provider][0].get("handwriting") is True, provider  # the recommended one
     handwriting = {m["id"] for entries in body["models"].values() for m in entries if m.get("handwriting")}
     assert {"claude-fable-5-2", "gpt-6.2-astra"} <= handwriting
-    assert not handwriting & {"gpt-6-luna", "claude-haiku-5-5"}
+    assert not handwriting & {"gpt-6-luna", "claude-haiku-5-5", "grok-4.3"}
     assert body["retiring"] and not any(main_module.models.is_retiring(i) for i in every_id)
 
 

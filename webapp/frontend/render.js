@@ -110,7 +110,7 @@ function renderLabelChips(labels) {
 }
 
 // What's wrong with a value typed into the API Keys panel, or "" if it
-// looks usable. `kind`: "anthropic" | "openai" | "azure-key" | "azure-region".
+// looks usable. `kind`: "anthropic" | "openai" | "xai" | "azure-key" | "azure-region".
 // Mirrors main.py's _check_client_key / tts.normalize_region, which enforce
 // the same rules server-side - this just says so the moment it's pasted,
 // instead of after a job fails with the provider's bare "401". A format
@@ -135,6 +135,12 @@ function apiKeyProblem(kind, value) {
     if (v.startsWith("sk-ant-")) return "This looks like an Anthropic key - paste it into the Anthropic field.";
     if (v.startsWith("sk-")) return "";
     return "OpenAI keys start with sk- - this doesn't look like one.";
+  }
+  if (kind === "xai") {
+    // xAI's docs give no key format, so only another provider's key is caught.
+    if (v.startsWith("sk-ant-")) return "This looks like an Anthropic key - paste it into the Anthropic field.";
+    if (v.startsWith("sk-")) return "This looks like an OpenAI key - paste it into the OpenAI field.";
+    return "";
   }
   return "";
 }

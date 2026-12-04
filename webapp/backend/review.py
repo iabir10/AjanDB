@@ -36,6 +36,7 @@ State machine per session:
 """
 import base64
 import concurrent.futures
+import contextlib
 import os
 import shutil
 import tempfile
@@ -65,6 +66,49 @@ def _get_session(session_id: str) -> dict:
     if not session:
         raise KeyError(session_id)
     return session
+
+
+@contextlib.contextmanager
+def _locked(session_id: str):
+    """The session, for one Approve / Skip / Retry / Finish later at a time:
+    each changes what's waiting and what's saved. "Finish later" pressed
+    while an Approve is still reading the next page waits for that page and
+    keeps it - instead of tearing the session down under the read (losing a
+    paid page). Raises KeyError if the session ended while this waited."""
+    session = _get_session(session_id)
+    with session["lock"]:
+        with _lock:
+            if _sessions.get(session_id) is not session:
+                raise KeyError(session_id)
+        yield session
+
+
+def open_books() -> set[tuple[str, int]]:
+    """(source_filename, total_pages) of every book with a review session
+    open right now - in some browser tab, or left behind by a reload."""
+    with _lock:
+        return {(s["filename"], s["total_pages"]) for s in _sessions.values()}
+
+
+def end_open_sessions(source_filename: str, total_pages: int) -> tuple[int, dict] | None:
+    """Ends every session still open on this book - a reviewer who reloaded
+    the page, or the same book open in another window - after any Approve
+    under way in it has finished. Returns (index, page) of the page one of
+    them had waiting, so resuming can show it instead of reading it again."""
+    with _lock:
+        open_sessions = [(sid, s) for sid, s in _sessions.items()
+                         if s["filename"] == source_filename and s["total_pages"] == total_pages]
+    waiting = None
+    for session_id, session in open_sessions:
+        with session["lock"]:
+            with _lock:
+                if _sessions.get(session_id) is not session:
+                    continue
+            if session["pending"] is not None:
+                waiting = (session["current_index"], session["pending"])
+            _log(session, "Closed here: this review was opened again")
+            _cleanup(session_id, session)
+    return waiting
 
 
 def saved_page(session_id: str, before: int) -> dict:
@@ -538,6 +582,7 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
         "pending": None,
         "saved_chunk_ids": [],
         "log": [],
+        "lock": threading.Lock(),  # see _locked
     }
     if filename != uploaded_name:
         _log(session, f"A different file named {uploaded_name} with the same page count is already "
@@ -617,6 +662,10 @@ def _advance(session_id: str, session: dict) -> dict:
             "log": log,
         }
 
+    # The resume point moves past the page just decided before the next one
+    # is read: if that read fails, carrying on later starts there - not at a
+    # page already saved (or skipped), read and paid for all over again.
+    sources.update(session["filename"], session["total_pages"], _resume_settings(session, next_index))
     _log(session, f"Converting page {next_index + 1}/{session['total_pages']}...")
     try:
         page = _convert_one_page(session, next_index)
@@ -625,7 +674,6 @@ def _advance(session_id: str, session: dict) -> dict:
         raise
     session["current_index"] = next_index
     session["pending"] = page
-    sources.update(session["filename"], session["total_pages"], _resume_settings(session, next_index))
     _log(session, f"Page {next_index + 1}/{session['total_pages']} ready for review")
     return {
         "done": False, "page": page,
@@ -640,51 +688,51 @@ def approve(session_id: str, markdown: str = None, needs_review: bool = None) ->
     overridden if given, e.g. a human edit before saving - then converts
     and returns the next page, or ends the session if that was the last
     one."""
-    session = _get_session(session_id)
-    pending = session["pending"]
-    if pending is None:
-        raise RuntimeError(
-            "No page is currently awaiting review for this session - if the "
-            "last request failed, call retry() instead of approve() again.")
+    with _locked(session_id) as session:
+        pending = session["pending"]
+        if pending is None:
+            raise RuntimeError(
+                "No page is currently awaiting review for this session - if the "
+                "last request failed, call retry() instead of approve() again.")
 
-    chunk = {
-        "page_number": pending["page_number"],
-        "markdown": markdown if markdown is not None else pending["markdown"],
-        "confidence": pending["confidence"],
-        "needs_review": pending["needs_review"] if needs_review is None else needs_review,
-    }
+        chunk = {
+            "page_number": pending["page_number"],
+            "markdown": markdown if markdown is not None else pending["markdown"],
+            "confidence": pending["confidence"],
+            "needs_review": pending["needs_review"] if needs_review is None else needs_review,
+        }
 
-    if session["category"] is None:
-        session["category"] = categorize.suggest_category(
-            chunk["markdown"], provider=session["provider"], model=session["model"],
-            api_key=session["api_key"]) or "Uncategorized"
+        if session["category"] is None:
+            session["category"] = categorize.suggest_category(
+                chunk["markdown"], provider=session["provider"], model=session["model"],
+                api_key=session["api_key"]) or "Uncategorized"
 
-    conn = db.get_connection()
-    try:
-        ids = db.insert_chunks(
-            conn, session["filename"], "pdf", session["category"], [chunk],
-            total_pages=session["total_pages"])
-    finally:
-        conn.close()
-    session["saved_chunk_ids"].extend(ids)
-    session["pending"] = None
-    _log(session, f"Saved page {chunk['page_number']}/{session['total_pages']} (chunk id {ids[0]})")
+        conn = db.get_connection()
+        try:
+            ids = db.insert_chunks(
+                conn, session["filename"], "pdf", session["category"], [chunk],
+                total_pages=session["total_pages"])
+        finally:
+            conn.close()
+        session["saved_chunk_ids"].extend(ids)
+        session["pending"] = None
+        _log(session, f"Saved page {chunk['page_number']}/{session['total_pages']} (chunk id {ids[0]})")
 
-    return _advance(session_id, session)
+        return _advance(session_id, session)
 
 
 def skip(session_id: str) -> dict:
     """Moves on without saving the currently-pending page."""
-    session = _get_session(session_id)
-    if session["pending"] is None:
-        raise RuntimeError(
-            "No page is currently awaiting review for this session - if the "
-            "last request failed, call retry() instead of skip() again.")
+    with _locked(session_id) as session:
+        if session["pending"] is None:
+            raise RuntimeError(
+                "No page is currently awaiting review for this session - if the "
+                "last request failed, call retry() instead of skip() again.")
 
-    _log(session, f"Skipped page {session['pending']['page_number']}/"
-                  f"{session['total_pages']} (not saved)")
-    session["pending"] = None
-    return _advance(session_id, session)
+        _log(session, f"Skipped page {session['pending']['page_number']}/"
+                      f"{session['total_pages']} (not saved)")
+        session["pending"] = None
+        return _advance(session_id, session)
 
 
 def retry(session_id: str) -> dict:
@@ -693,10 +741,10 @@ def retry(session_id: str) -> dict:
     error). Only valid when nothing is currently pending - i.e. something
     is actually stuck - so it can't be used to skip a page that's just
     waiting for a decision."""
-    session = _get_session(session_id)
-    if session["pending"] is not None:
-        raise RuntimeError("A page is already awaiting review - approve or skip it first.")
-    return _advance(session_id, session)
+    with _locked(session_id) as session:
+        if session["pending"] is not None:
+            raise RuntimeError("A page is already awaiting review - approve or skip it first.")
+        return _advance(session_id, session)
 
 
 def verify_second_opinion(session_id: str, provider: str = None, model: str = None,
@@ -749,21 +797,57 @@ def verify_second_opinion(session_id: str, provider: str = None, model: str = No
     }
 
 
-def cancel(session_id: str) -> dict:
-    """Ends the session without converting or saving anything further.
-    Pages already approved before cancelling stay in the database.
-    Deliberately does NOT delete this book's durable source (see
-    sources.py) - unlike _advance()'s "done" branch, cancelling mid-review
-    is exactly the situation resume() exists for."""
-    session = _get_session(session_id)
-    _log(session, f"Cancelled after page {session['current_index'] + 1}/"
-                  f"{session['total_pages']} ({len(session['saved_chunk_ids'])} page(s) saved)")
-    log = session["log"]
-    _cleanup(session_id, session)
+def cancel(session_id: str, markdown: str = None, needs_review: bool = None) -> dict:
+    """"Finish later": ends the session without converting anything
+    further. Pages already approved stay in the database, and the page
+    waiting for a decision is kept as a draft - with `markdown`/
+    `needs_review`, the reviewer's edits, when given - so resume() shows it
+    again as it was left instead of paying to read it anew. Deliberately
+    does NOT delete this book's durable source (see sources.py) - unlike
+    _advance()'s "done" branch, stopping mid-review is exactly the
+    situation resume() exists for. An Approve still reading the next page
+    is waited for (see _locked), so it's that page that's kept."""
+    with _locked(session_id) as session:
+        pending = session["pending"]
+        draft_kept = False
+        if pending is not None:
+            draft_kept = sources.save_draft(session["filename"], session["total_pages"], {
+                "page_index": session["current_index"],
+                # The preview is drawn again from the kept PDF on resume - no
+                # need to store an image per unfinished review.
+                "page": {k: v for k, v in pending.items() if k != "image_base64"},
+                "markdown": pending["markdown"] if markdown is None else markdown,
+                "needs_review": pending["needs_review"] if needs_review is None else bool(needs_review),
+            })
+        _log(session, f"Stopped at page {session['current_index'] + 1}/{session['total_pages']} "
+                      f"({len(session['saved_chunk_ids'])} page(s) saved"
+                      + (", the page on screen kept as it was left)" if draft_kept else ")"))
+        log = session["log"]
+        _cleanup(session_id, session)
     return {
         "total_saved": len(session["saved_chunk_ids"]),
         "category": session["category"] or "Uncategorized",
+        "draft_kept": draft_kept,
         "log": log,
+    }
+
+
+def _page_from_draft(session: dict, draft: dict) -> dict:
+    """The page "Finish later" kept, ready to show again: the reviewer's
+    text and tick over the page as it was converted, with its scan drawn
+    again from the kept PDF and the spelling check rerun on the text."""
+    tmp_pdf = convert.extract_single_page_pdf(session["pdf_path"], draft["page_index"])
+    try:
+        png_bytes = convert.render_page_preview(tmp_pdf, 0)
+    finally:
+        os.unlink(tmp_pdf)
+    return {
+        **draft["page"],
+        "markdown": draft["markdown"],
+        "needs_review": draft["needs_review"],
+        "typos": spellcheck.find_thai_typos(draft["markdown"]),
+        "image_base64": base64.b64encode(png_bytes).decode("ascii"),
+        "from_draft": True,
     }
 
 
@@ -782,7 +866,13 @@ def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
     the original session's own key is never persisted (same "never saved
     server-side" rule every browser-supplied key in this app follows), so
     resuming one needs a key supplied again here, unless the backend's own
-    environment already has one configured."""
+    environment already has one configured.
+
+    A session still open on this book (a reload left it behind, or it's open
+    in another window) is closed first - two sessions saving the same pages
+    would trip over each other - and the page it had waiting is shown
+    instead of being read again."""
+    waiting = end_open_sessions(source_filename, total_pages)
     loaded = sources.load(source_filename, total_pages)
     if loaded is None:
         raise FileNotFoundError(
@@ -816,13 +906,22 @@ def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
         "pending": None,
         "saved_chunk_ids": [],
         "log": [],
+        "lock": threading.Lock(),  # see _locked
     }
     next_index = settings.get("next_index", 0)
     _log(session, f"Resuming: {source_filename} from page {next_index + 1}/{total_pages} "
                   f"(engine={session['engine']})")
 
+    draft = settings.get("draft")
     try:
-        page = _convert_one_page(session, next_index)  # may raise - session not registered below if so
+        if draft and draft.get("page_index") == next_index:
+            page = _page_from_draft(session, draft)
+            _log(session, f"Page {next_index + 1}/{total_pages}: as it was left (nothing read again)")
+        elif waiting and waiting[0] == next_index:
+            page = waiting[1]
+            _log(session, f"Page {next_index + 1}/{total_pages}: as it was waiting (nothing read again)")
+        else:
+            page = _convert_one_page(session, next_index)  # may raise - session not registered below if so
     except Exception as e:
         os.unlink(tmp_path)
         _log(session, f"ERROR converting page {next_index + 1}/{total_pages}: {e}")

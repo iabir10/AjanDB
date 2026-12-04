@@ -1,10 +1,12 @@
 // --- API keys: browser-local only, never sent anywhere but this page's own backend ---
 const LS_ANTHROPIC_KEY = "ajandb_anthropic_key";
 const LS_OPENAI_KEY = "ajandb_openai_key";
+const LS_XAI_KEY = "ajandb_xai_key";
 const LS_AZURE_SPEECH_KEY = "ajandb_azure_speech_key";
 const LS_AZURE_SPEECH_REGION = "ajandb_azure_speech_region";
 const anthropicKeyInput = document.getElementById("anthropic-key-input");
 const openaiKeyInput = document.getElementById("openai-key-input");
+const xaiKeyInput = document.getElementById("xai-key-input");
 const azureSpeechKeyInput = document.getElementById("azure-speech-key-input");
 const azureSpeechRegionInput = document.getElementById("azure-speech-region-input");
 const keyStatus = document.getElementById("key-status");
@@ -24,6 +26,7 @@ const storage = safeLocalStorage();
 const KEY_FIELDS = [
   [anthropicKeyInput, LS_ANTHROPIC_KEY, "anthropic"],
   [openaiKeyInput, LS_OPENAI_KEY, "openai"],
+  [xaiKeyInput, LS_XAI_KEY, "xai"],
   [azureSpeechKeyInput, LS_AZURE_SPEECH_KEY, "azure-key"],
   [azureSpeechRegionInput, LS_AZURE_SPEECH_REGION, "azure-region"],
 ];
@@ -95,15 +98,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.getElementById("clear-keys-btn").addEventListener("click", () => {
-  anthropicKeyInput.value = "";
-  openaiKeyInput.value = "";
-  azureSpeechKeyInput.value = "";
-  azureSpeechRegionInput.value = "";
-  if (storage) {
-    storage.removeItem(LS_ANTHROPIC_KEY);
-    storage.removeItem(LS_OPENAI_KEY);
-    storage.removeItem(LS_AZURE_SPEECH_KEY);
-    storage.removeItem(LS_AZURE_SPEECH_REGION);
+  for (const [input, storageKey] of KEY_FIELDS) {
+    input.value = "";
+    if (storage) storage.removeItem(storageKey);
   }
   for (const [input, , kind] of KEY_FIELDS) checkKeyField(input, kind);
   updateKeySummary();
@@ -115,7 +112,16 @@ function currentApiKeys() {
   return {
     anthropic_api_key: anthropicKeyInput.value.trim() || undefined,
     openai_api_key: openaiKeyInput.value.trim() || undefined,
+    xai_api_key: xaiKeyInput.value.trim() || undefined,
   };
+}
+
+// Every key that's set, as form fields - the server uses the one for the
+// provider the request names.
+function appendApiKeys(formData) {
+  for (const [field, value] of Object.entries(currentApiKeys())) {
+    if (value) formData.append(field, value);
+  }
 }
 
 function currentAzureKeys() {
@@ -456,6 +462,9 @@ async function loadModelCatalog() {
   renderVerifyModelOptions();
   renderProviderOptions(chatProviderSelect);
   renderChatModelOptions();
+  renderQnaProviderOptions();
+  // QnA's document cards name the model that read them - from this list.
+  if (document.getElementById("qna").classList.contains("active")) loadQnaDocuments();
 }
 
 // The engines this server offers (its AJANDB_ENGINES setting): a deployment
@@ -697,9 +706,7 @@ uploadBtn.addEventListener("click", async () => {
     formData.append("dpi", uploadDpiInput.value);
   }
   if (categoryInput.value.trim()) formData.append("category", categoryInput.value.trim());
-  const keys = currentApiKeys();
-  if (keys.anthropic_api_key) formData.append("anthropic_api_key", keys.anthropic_api_key);
-  if (keys.openai_api_key) formData.append("openai_api_key", keys.openai_api_key);
+  appendApiKeys(formData);
 
   chunksEl.innerHTML = "";
   renderConsole([]);
@@ -1948,7 +1955,7 @@ function setReviewConvertedWith(info) {
 
 function providerDisplayName(provider) {
   const entry = (modelCatalog.providers || []).find((p) => p.id === provider);
-  return entry ? entry.label : provider === "openai" ? "GPT" : "Claude";
+  return entry ? entry.label : ({ openai: "GPT", xai: "Grok" }[provider] || "Claude");
 }
 
 reviewVerifyBtn.addEventListener("click", async () => {
@@ -2003,7 +2010,10 @@ let reviewCurrentPage = 0;
 
 function setReviewFocus(on) {
   document.getElementById("upload-form-card").classList.toggle("hidden", on);
-  if (on) uploadJob.hide();
+  if (on) {
+    uploadJob.hide();
+    document.getElementById("unfinished-card").classList.add("hidden");
+  }
 }
 
 // Which engine reads this book's pages, for the session header.
@@ -2040,9 +2050,7 @@ async function startReview(file) {
   if (categoryInput.value.trim()) formData.append("category", categoryInput.value.trim());
   formData.append("auto_validate", autoValidateCheckbox.checked);
   formData.append("ensemble_verify", ensembleVerifyCheckbox.checked);
-  const keys = currentApiKeys();
-  if (keys.anthropic_api_key) formData.append("anthropic_api_key", keys.anthropic_api_key);
-  if (keys.openai_api_key) formData.append("openai_api_key", keys.openai_api_key);
+  appendApiKeys(formData);
 
   document.getElementById("upload-chunks").innerHTML = "";
   document.getElementById("upload-status").textContent = "";
@@ -2071,16 +2079,20 @@ async function startReview(file) {
   }
 }
 
-// Continues a review session that was cancelled or abandoned partway
+// Continues a review session that was finished later or abandoned partway
 // through (see backend/sources.py) - called from a book card's "Resume
-// conversion" button in the Data Search tab. Switches to the Data Store
-// tab so the review panel (which lives there) is actually visible.
-async function resumeReview(bookId, fileName = "") {
+// conversion" button in the Data Search tab, or from Data Store's
+// Unfinished reviews (`unfinished`: that list's entry, which may not have
+// a book yet). Switches to the Data Store tab so the review panel (which
+// lives there) is actually visible.
+async function resumeReview(bookId, fileName = "", unfinished = null) {
   const keys = currentApiKeys();
-  const res = await fetch(`/api/books/${bookId}/resume`, {
+  const res = await fetch(unfinished ? "/api/reviews/resume" : `/api/books/${bookId}/resume`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(keys),
+    body: JSON.stringify(unfinished
+      ? { source_filename: unfinished.source_filename, total_pages: unfinished.total_pages, ...keys }
+      : keys),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || "Failed to resume review");
@@ -2097,6 +2109,7 @@ async function resumeReview(bookId, fileName = "") {
   setReviewConvertedWith(data.converted_with);
   setReviewFocus(true);
   showReviewPage(data.page);
+  if (data.page && data.page.from_draft) showToast(`Page ${data.page.page_number} is as you left it`);
   reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -2328,9 +2341,26 @@ function endReviewSession({ state = "done", title, meta = "" }) {
     ],
   });
   loadBooks();
+  loadUnfinishedReviews();
 }
 
+// The Approve / Skip / Retry request under way, if any - "Finish later"
+// waits for it, so the page it brings in is the one kept for later.
+let reviewInFlight = null;
+
 async function reviewAction(path, body) {
+  const request = runReviewAction(reviewSessionId, path, body);
+  reviewInFlight = request;
+  try {
+    await request;
+  } finally {
+    if (reviewInFlight === request) reviewInFlight = null;
+  }
+}
+
+// `sessionId`: the review this action belongs to - an answer arriving after
+// that review has ended (Finish later, or another file started) is dropped.
+async function runReviewAction(sessionId, path, body) {
   reviewApproveBtn.disabled = true;
   reviewSkipBtn.disabled = true;
   // The page on screen is being dealt with: going back to a saved page now
@@ -2347,12 +2377,13 @@ async function reviewAction(path, body) {
     retry: `Trying page ${next} of ${reviewTotalPages} again…`,
   }[path] || "Working…");
   try {
-    const res = await fetch(`/api/review/${reviewSessionId}/${path}`, {
+    const res = await fetch(`/api/review/${sessionId}/${path}`, {
       method: "POST",
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await res.json();
+    if (reviewSessionId !== sessionId) return;  // that review has ended meanwhile
     if (!res.ok) throw new Error(data.detail || "Request failed");
     renderConsole(data.log);
     if (data.done) {
@@ -2364,6 +2395,7 @@ async function reviewAction(path, body) {
       showReviewPage(data.page);
     }
   } catch (err) {
+    if (reviewSessionId !== sessionId) return;
     // The page on screen was already dealt with; what failed is reading the
     // next one - say so over the panes, with Try again right there.
     setReviewLoading(`Couldn't read page ${next}: ${err.message}`, { error: true });
@@ -2384,18 +2416,48 @@ reviewSkipBtn.addEventListener("click", () => {
 reviewRetryBtn.addEventListener("click", () => {
   reviewAction("retry", null);
 });
+// "Finish later": approved pages are already saved; the page waiting for a
+// decision is kept as it is on screen (edits and tick included), and the
+// review is listed under Unfinished reviews at the top of Data Store.
 reviewCancelBtn.addEventListener("click", async () => {
   if (!reviewSessionId) return;
+  // An earlier, saved page is open with corrections not yet saved - say so.
+  if (reviewRevisit && !discardSavedPageEdits()) return;
+  if (reviewInFlight) {
+    // The page just approved is being saved and the next one read: wait for
+    // it, so that page - read and paid for - is what's kept for later.
+    reviewCancelBtn.disabled = true;
+    reviewCancelBtn.textContent = "Finishing…";
+    try {
+      await reviewInFlight;
+    } finally {
+      reviewCancelBtn.disabled = false;
+      reviewCancelBtn.textContent = "Finish later";
+    }
+    if (!reviewSessionId) return;  // that was the last page - the review is complete
+  }
+  // After a failed read nothing is waiting on the server, so there's no
+  // page of it to keep.
+  const waiting = reviewRevisit ? reviewRevisit.back : null;
+  const draft = reviewActionBusy() ? {}
+    : waiting ? { markdown: waiting.value, needs_review: waiting.needsReview }
+      : { markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked };
+  const pageNumber = reviewPendingPage ? reviewPendingPage.page_number : null;
   try {
-    const res = await fetch(`/api/review/${reviewSessionId}/cancel`, { method: "POST" });
+    const res = await fetch(`/api/review/${reviewSessionId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Request failed");
     renderConsole(data.log);
     endReviewSession({
       state: "info",
-      title: `Review stopped - ${reviewFileName || "the file"}`,
-      meta: `${plural(data.total_saved, "page")} saved so far - carry on any time with ` +
-        "\"Resume conversion\" on the book in Data Search.",
+      title: `Saved for later - ${reviewFileName || "the file"}`,
+      meta: `${plural(data.total_saved, "page")} saved` +
+        (data.draft_kept && pageNumber ? `, and page ${pageNumber} kept as you left it` : "") +
+        ". Carry on any time from Unfinished reviews at the top of this tab.",
     });
   } catch (err) {
     // Review sessions live only in the server's memory, so this is almost
@@ -2406,9 +2468,97 @@ reviewCancelBtn.addEventListener("click", async () => {
       state: "error",
       title: "Review closed, but the server couldn't confirm it",
       meta: `${err.message} - it probably restarted. Every page you approved is already saved; ` +
-        "to carry on from where you stopped, use \"Resume conversion\" on this book in Data Search.",
+        "carry on from Unfinished reviews at the top of this tab.",
     });
   }
+});
+
+// --- Unfinished reviews: every page-by-page review that was finished later
+// (or just left) - carry on with one, or let it go. ---
+const unfinishedCard = document.getElementById("unfinished-card");
+const unfinishedList = document.getElementById("unfinished-list");
+
+async function loadUnfinishedReviews() {
+  let entries = [];
+  try {
+    const res = await fetch("/api/reviews/unfinished");
+    if (res.ok) entries = await res.json();
+  } catch {
+    return;  // offline: keep whatever is shown
+  }
+  renderUnfinishedReviews(Array.isArray(entries) ? entries : []);
+}
+
+function renderUnfinishedReviews(entries) {
+  unfinishedList.innerHTML = "";
+  for (const entry of entries) {
+    const item = document.createElement("li");
+    item.className = "unfinished-item";
+    const saved = entry.pages_saved ? `${entry.pages_saved} of ${entry.total_pages} saved` : "nothing saved yet";
+    const kept = entry.has_draft ? ` · page ${entry.next_page} kept as you left it` : "";
+    const when = entry.updated_at ? ` · ${formatShortDate(entry.updated_at)}` : "";
+    // Still open somewhere - most often this browser before a reload, but it
+    // could be someone else's window.
+    const open = entry.open_now ? " · open right now - Resume moves it here" : "";
+    item.innerHTML = `
+      <div class="unfinished-text">
+        <strong class="unfinished-name">${escapeHtml(entry.source_filename)}</strong>
+        <span class="chunk-meta">Next: page ${entry.next_page} of ${entry.total_pages} · ${escapeHtml(saved)}` +
+          `${escapeHtml(kept)} · ${escapeHtml(entry.model_name || "")}${escapeHtml(when)}${escapeHtml(open)}</span>
+        <span class="field-error unfinished-error hidden" role="alert"></span>
+      </div>
+      <div class="unfinished-actions">
+        <button type="button" class="btn-sm" data-action="resume">Resume</button>
+        <button type="button" class="ghost btn-sm" data-action="discard">Discard…</button>
+      </div>`;
+    const resumeBtn = item.querySelector('[data-action="resume"]');
+    const errorEl = item.querySelector(".unfinished-error");
+    resumeBtn.addEventListener("click", async () => {
+      // Taking over closes it wherever it's open: say so, in case that's
+      // someone else at work on it (their key is never used either way).
+      if (entry.open_now && !confirm(
+        `${entry.source_filename} is open right now - in another window, or someone else may be ` +
+        "working on it. Take it over here? Changes not yet saved on the page open there would be lost.")) return;
+      resumeBtn.disabled = true;
+      resumeBtn.textContent = "Resuming…";
+      errorEl.classList.add("hidden");
+      try {
+        await resumeReview(null, entry.source_filename, entry);
+      } catch (err) {
+        // Kept on the item (a toast fades): e.g. the API key it needs isn't set.
+        errorEl.textContent = `Couldn't resume: ${err.message}`;
+        errorEl.classList.remove("hidden");
+        resumeBtn.disabled = false;
+        resumeBtn.textContent = "Resume";
+      }
+    });
+    item.querySelector('[data-action="discard"]').addEventListener("click", async () => {
+      const keeps = entry.pages_saved ? ` The ${plural(entry.pages_saved, "page")} already saved stay in the library.` : "";
+      if (!confirm(`Stop reviewing ${entry.source_filename} for good?${keeps}`)) return;
+      const res = await fetch("/api/reviews/discard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_filename: entry.source_filename, total_pages: entry.total_pages }),
+      });
+      if (res.ok) showToast(`${entry.source_filename} removed from Unfinished reviews`);
+      loadUnfinishedReviews();
+      loadBooks();  // its book card no longer offers "Resume conversion"
+    });
+    unfinishedList.appendChild(item);
+  }
+  unfinishedCard.classList.toggle("hidden", !entries.length || Boolean(reviewSessionId));
+}
+
+// "3 Dec, 14:05" - when an unfinished review was last worked on.
+function formatShortDate(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+document.getElementById("slips-to-qna-link").addEventListener("click", (e) => {
+  e.preventDefault();
+  showTab("qna");
 });
 
 // --- Search: every stored page, by keyword. A result shows where the page
@@ -2950,6 +3100,7 @@ function wireLabelControls(card, book, statusEl) {
 
 document.getElementById("refresh-books-btn").addEventListener("click", loadBooks);
 loadBooks();
+loadUnfinishedReviews();
 
 const outputModeCopyPasteRadio = document.getElementById("output-mode-copy-paste");
 const outputModeGenerativeRadio = document.getElementById("output-mode-generative");
@@ -3320,6 +3471,7 @@ async function loadQnaDocuments() {
           <div class="book-title">${escapeHtml(doc.source_filename)}</div>
           <div class="chunk-meta book-meta">
             <span>${plural(doc.total_pages, "page")}</span>
+            <span title="The model that read these slips">${escapeHtml(qnaReaderName(doc))}</span>
             <span class="doc-progress">
               <span class="progress progress-sm"><span class="progress-bar" style="width: ${donePct}%"></span></span>
               ${doc.done} of ${doc.total_pages} checked
@@ -3365,10 +3517,11 @@ async function loadQnaDocuments() {
     if (retryBtn) {
       retryBtn.addEventListener("click", async () => {
         retryBtn.disabled = true;  // the server also refuses a second job for one document
+        // Read again by the model that read the rest of this document.
         const resp = await fetch(`/api/qna/documents/${doc.id}/transcribe`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ anthropic_api_key: currentApiKeys().anthropic_api_key }),
+          body: JSON.stringify(currentApiKeys()),
         });
         const body = await resp.json();
         if (!resp.ok) {
@@ -3377,7 +3530,7 @@ async function loadQnaDocuments() {
           return;
         }
         // already_running: this document's existing job is followed instead.
-        if (!qnaPolledJobs.has(body.job_id)) pollQnaJob(body.job_id, doc.id, doc.source_filename);
+        if (!qnaPolledJobs.has(body.job_id)) pollQnaJob(body.job_id, doc.id, doc.source_filename, qnaReaderName(doc));
       });
     }
     list.appendChild(card);
@@ -3387,8 +3540,9 @@ async function loadQnaDocuments() {
 const qnaPolledJobs = new Set();  // job ids this tab is already polling
 const qnaJob = makeJobView("qna");
 
-async function pollQnaJob(jobId, documentId, name = "") {
-  qnaJob.start(name ? `Transcribing ${name}` : "Transcribing the slips", "Claude is reading the pages…");
+async function pollQnaJob(jobId, documentId, name = "", reader = "") {
+  qnaJob.start(name ? `Transcribing ${name}` : "Transcribing the slips",
+    `${reader || "The model"} is reading the pages…`);
   document.getElementById("qna-status").textContent = "";
   qnaPolledJobs.add(jobId);
   try {
@@ -3433,7 +3587,7 @@ const qnaDropzone = setupDropzone({
   clearBtn: document.getElementById("qna-file-clear-btn"),
   errorEl: document.getElementById("qna-file-error"),
   accept: ["pdf"],
-  describe: (file) => `${formatBytes(file.size)} · every page is read by Claude`,
+  describe: (file) => `${formatBytes(file.size)} · every page is read by the model below`,
   onChange: () => {},
 });
 
@@ -3446,8 +3600,11 @@ document.getElementById("qna-upload-btn").addEventListener("click", async () => 
   }
   const formData = new FormData();
   formData.append("file", file);
-  const key = currentApiKeys().anthropic_api_key;
-  if (key) formData.append("anthropic_api_key", key);
+  const provider = qnaProviderSelect.value || "anthropic";
+  formData.append("provider", provider);
+  if (qnaModelSelect.value) formData.append("model", qnaModelSelect.value);
+  appendApiKeys(formData);
+  const reader = modelDisplayName(provider, qnaModelSelect.value);
   const uploadBtn = document.getElementById("qna-upload-btn");
   uploadBtn.disabled = true;
   status.textContent = "";
@@ -3461,11 +3618,78 @@ document.getElementById("qna-upload-btn").addEventListener("click", async () => 
     }
     qnaFileInput.value = "";
     qnaDropzone.refresh();
-    await pollQnaJob(body.job_id, body.document_id, file.name);
+    await pollQnaJob(body.job_id, body.document_id, file.name, reader);
   } finally {
     uploadBtn.disabled = false;
   }
 });
+
+// --- QnA's model picker: the same catalog as Data Store's, with its own
+// remembered provider and model. No custom id: the slips need a model the
+// catalog knows returns their structured fields. ---
+const LS_QNA_PROVIDER = "ajandb_qna_provider";
+const LS_QNA_MODEL_PREFIX = "ajandb_qna_model_";
+const qnaProviderSelect = document.getElementById("qna-provider-select");
+const qnaModelSelect = document.getElementById("qna-model-select");
+const QNA_KEY_NAMES = { anthropic: "an Anthropic", openai: "an OpenAI", xai: "an xAI" };
+
+function renderQnaProviderOptions() {
+  const remembered = storage ? storage.getItem(LS_QNA_PROVIDER) : null;
+  if (remembered) qnaProviderSelect.value = remembered;
+  renderProviderOptions(qnaProviderSelect);  // keeps the remembered one if the catalog still has it
+  renderQnaModelOptions();
+}
+
+function renderQnaModelOptions() {
+  const provider = qnaProviderSelect.value || "anthropic";
+  const entries = modelCatalog.models[provider] || [];
+  qnaModelSelect.innerHTML = "";
+  for (const entry of entries) {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = entry.label;
+    qnaModelSelect.appendChild(option);
+  }
+  const remembered = storage ? storage.getItem(LS_QNA_MODEL_PREFIX + provider) : null;
+  qnaModelSelect.value = entries.some((e) => e.id === remembered)
+    ? remembered : (modelCatalog.defaults[provider] || (entries[0] && entries[0].id) || "");
+  renderQnaModelHint();
+}
+
+// Under the picker: when to pick the chosen model, a note when it isn't one
+// to read handwriting with, and which key it needs.
+function renderQnaModelHint() {
+  const provider = qnaProviderSelect.value || "anthropic";
+  const entries = modelCatalog.models[provider] || [];
+  const entry = entries.find((e) => e.id === qnaModelSelect.value);
+  document.getElementById("qna-model-hint").textContent = entry && entry.description ? entry.description : "";
+  const strong = entries.filter((e) => e.handwriting);
+  const weak = Boolean(entry) && strong.length > 0 && !entry.handwriting;
+  const note = document.getElementById("qna-handwriting-note");
+  note.textContent = weak
+    ? `For handwritten slips, pick ${strong.map((e) => modelDisplayName(provider, e.id)).join(" or ")} - ` +
+      "other models may misread the handwriting."
+    : "";
+  note.classList.toggle("hidden", !weak);
+  document.getElementById("qna-file-hint").innerHTML =
+    `Needs ${QNA_KEY_NAMES[provider] || "an"} key (<strong>API keys</strong>, top right, or the server's own).`;
+}
+
+qnaProviderSelect.addEventListener("change", () => {
+  if (storage) storage.setItem(LS_QNA_PROVIDER, qnaProviderSelect.value);
+  renderQnaModelOptions();
+});
+qnaModelSelect.addEventListener("change", () => {
+  if (storage) storage.setItem(LS_QNA_MODEL_PREFIX + (qnaProviderSelect.value || "anthropic"), qnaModelSelect.value);
+  renderQnaModelHint();
+});
+
+// The model that read a QnA document - documents from before the picker
+// were all read by Claude Opus 5.5.
+function qnaReaderName(doc) {
+  const provider = doc.provider || "anthropic";
+  return modelDisplayName(provider, doc.model || modelCatalog.defaults[provider] || "claude-opus-5-5");
+}
 
 document.getElementById("qna-refresh-btn").addEventListener("click", loadQnaDocuments);
 document.querySelector('.tab-btn[data-tab="qna"]').addEventListener("click", loadQnaDocuments);

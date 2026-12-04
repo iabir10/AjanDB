@@ -19,12 +19,9 @@ from openai import OpenAI
 # rows saved before that changed.)
 _IMAGE_MARKDOWN_RE = re.compile(r"!\[([^\]]*)\]\((?:/images/[^)]*|data:image/[^)]*)\)")
 
-from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # one catalog for every feature
-
-_API_KEY_ENV_VAR = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-}
+from . import responses_api
+from .models import API_KEY_ENV_VAR as _API_KEY_ENV_VAR  # noqa: E402
+from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # noqa: E402 - one catalog for every feature
 
 PROMPT_TEMPLATE = (
     "Reply with ONLY a short content-category label (2-4 words, Title Case) "
@@ -37,7 +34,7 @@ _MAX_EXCERPT_CHARS = 2000
 _MAX_LABEL_CHARS = 60
 
 
-# The label itself is a few words, but the current models of both providers
+# The label itself is a few words, but the current Claude and GPT models
 # reason before answering and that counts against this limit - a 20-token
 # cap (as this once was) can leave nothing for the label and quietly turn
 # every book "Uncategorized". Only tokens actually generated are billed.
@@ -60,7 +57,11 @@ def _call_openai(prompt: str, model: str, api_key: str) -> str:
     return response.choices[0].message.content
 
 
-_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai}
+def _call_xai(prompt: str, model: str, api_key: str) -> str:
+    return responses_api.text("xai", model, api_key, prompt, max_output_tokens=_MAX_OUTPUT_TOKENS)
+
+
+_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai, "xai": _call_xai}
 
 
 def suggest_category(text: str, provider: str = None, model: str = None,

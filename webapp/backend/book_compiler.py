@@ -13,16 +13,17 @@ at small personal-library scale, and it keeps the store to plain SQLite
 with no embeddings/vector index to run. The actual generative work is left
 entirely to the model call, which is what it's actually good at.
 
-Two providers, same prompt/output contract - pick whichever API key you
+Three providers, same prompt/output contract - pick whichever API key you
 actually have:
   - "anthropic" (default): claude-opus-5-5. Needs ANTHROPIC_API_KEY.
   - "openai": gpt-6.2-sol. Needs OPENAI_API_KEY.
+  - "xai": grok-4.7. Needs XAI_API_KEY.
   (Defaults come from backend/models.py, the one catalog for every feature.)
-Neither key is the same thing as a claude.ai or ChatGPT Plus subscription -
-both are separate, billed-by-usage API credentials from each provider's own
-developer console. The test suite mocks both clients, consistent with the
-rest of this repo's approach to code that needs a key this environment
-doesn't have.
+None of the keys is the same thing as a claude.ai, ChatGPT or Grok
+subscription - all are separate, billed-by-usage API credentials from each
+provider's own developer console. The test suite mocks the clients,
+consistent with the rest of this repo's approach to code that needs a key
+this environment doesn't have.
 """
 import os
 import re
@@ -43,14 +44,10 @@ _IMAGE_MARKDOWN_RE = re.compile(r"!\[([^\]]*)\]\((?:/images/[^)]*|data:image/[^)
 def _strip_embedded_images(markdown: str) -> str:
     return _IMAGE_MARKDOWN_RE.sub(lambda m: f"[{m.group(1) or 'image'}]", markdown)
 
-from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # one catalog for every feature
-
-_API_KEY_ENV_VAR = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-}
-
-_PROVIDER_DISPLAY_NAME = {"anthropic": "Anthropic", "openai": "OpenAI"}
+from . import responses_api  # noqa: E402
+from .models import API_KEY_ENV_VAR as _API_KEY_ENV_VAR  # noqa: E402
+from .models import DEFAULT_MODEL_BY_PROVIDER, DEFAULT_PROVIDER  # noqa: E402 - one catalog for every feature
+from .models import PROVIDER_NAME as _PROVIDER_DISPLAY_NAME  # noqa: E402
 
 # Every "generative" text mode shares the same rule that makes it
 # "generative" rather than "rewritten": never alter the source material's
@@ -203,7 +200,12 @@ def _call_openai(user_message: str, model: str, api_key: str, system_prompt: str
     return response.choices[0].message.content
 
 
-_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai}
+def _call_xai(user_message: str, model: str, api_key: str, system_prompt: str) -> str:
+    return responses_api.text("xai", model, api_key, user_message, instructions=system_prompt,
+                              max_output_tokens=_MAX_OUTPUT_TOKENS)
+
+
+_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai, "xai": _call_xai}
 
 
 def compile_book(instruction: str, conn, provider: str = None, model: str = None,
@@ -211,8 +213,8 @@ def compile_book(instruction: str, conn, provider: str = None, model: str = None
                   max_chars_per_source: int = 8000) -> dict:
     """Returns {"markdown": str, "sources": [filename, ...], "provider": str,
     "model": str} - the last two saying which model wrote it, so the UI can
-    name it. `provider` picks which API this calls ("anthropic" or "openai",
-    default "anthropic" or $LLM_PROVIDER); `model` defaults to that
+    name it. `provider` picks which API this calls ("anthropic", "openai" or
+    "xai", default "anthropic" or $LLM_PROVIDER); `model` defaults to that
     provider's flagship model.
 
     `mode` picks which of _SYSTEM_PROMPTS drives the generation: "text"
@@ -224,7 +226,7 @@ def compile_book(instruction: str, conn, provider: str = None, model: str = None
         raise ValueError(f"Unknown compile_book mode {mode!r} - expected one of {sorted(_SYSTEM_PROMPTS)}")
     provider = (provider or os.environ.get("LLM_PROVIDER") or DEFAULT_PROVIDER).lower()
     if provider not in _CALLERS:
-        raise ValueError(f"Unknown LLM provider {provider!r} - expected 'anthropic' or 'openai'")
+        raise ValueError(f"Unknown LLM provider {provider!r} - expected 'anthropic', 'openai' or 'xai'")
     model = model or DEFAULT_MODEL_BY_PROVIDER[provider]
 
     docs = retrieve_matches(instruction, conn, max_sources)

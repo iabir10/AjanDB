@@ -249,6 +249,71 @@ def test_claude_refusal_or_cut_off_raises_a_clear_error(monkeypatch):
         vision_ocr.extract_page_with_vision(_tiny_png_bytes(), api_key="fake")
 
 
+class _RecordingXai:
+    """xAI through the OpenAI SDK: records the client's address and the
+    Responses API call, and answers like a Responses API response."""
+    calls = []
+
+    def __init__(self, api_key=None, base_url=None, status="completed", output=None, text=None,
+                 incomplete_reason=None):
+        _RecordingXai.calls.append(("client", {"api_key": api_key, "base_url": base_url}))
+        reply = SimpleNamespace(
+            status=status, output=output or [],
+            output_text=_sample_response_json() if text is None else text,
+            incomplete_details=SimpleNamespace(reason=incomplete_reason) if incomplete_reason else None)
+
+        def create(**kwargs):
+            _RecordingXai.calls.append(("responses.create", kwargs))
+            return reply
+        self.responses = SimpleNamespace(create=create)
+
+
+def test_xai_reads_a_page_through_its_responses_api_without_storing_it(monkeypatch):
+    _RecordingXai.calls = []
+    monkeypatch.setattr(vision_ocr, "OpenAI", _RecordingXai)
+    blocks = vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai", api_key="xai-fake")
+    assert [b["type"] for b in blocks] == ["text", "photo", "handwriting"]
+
+    (_, client), (_, request) = _RecordingXai.calls
+    assert client == {"api_key": "xai-fake", "base_url": "https://api.x.ai/v1"}
+    assert request["model"] == "grok-4.7"  # the default for xai
+    assert request["store"] is False  # xAI would otherwise keep the page 30 days
+    assert request["max_output_tokens"] >= 16000
+    image, prompt = request["input"][0]["content"]
+    assert image["type"] == "input_image" and image["image_url"].startswith("data:image/png;base64,")
+    assert prompt == {"type": "input_text", "text": vision_ocr.PROMPT}
+
+
+def test_xai_uses_its_own_key_from_the_environment(monkeypatch):
+    import pytest
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="XAI_API_KEY is not set"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai")
+    _RecordingXai.calls = []
+    monkeypatch.setattr(vision_ocr, "OpenAI", _RecordingXai)
+    monkeypatch.setenv("XAI_API_KEY", "from-env")
+    vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai", model="grok-4.3")
+    assert _RecordingXai.calls[0][1]["api_key"] == "from-env"
+    assert _RecordingXai.calls[1][1]["model"] == "grok-4.3"
+
+
+def test_xai_cut_off_or_refused_page_raises_a_clear_error(monkeypatch):
+    import pytest
+    monkeypatch.setattr(vision_ocr, "OpenAI", lambda api_key=None, base_url=None: _RecordingXai(
+        status="incomplete", text='{"blocks": [{"type": "te', incomplete_reason="max_output_tokens"))
+    with pytest.raises(RuntimeError, match="cut off"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai", api_key="fake")
+    monkeypatch.setattr(vision_ocr, "OpenAI", lambda api_key=None, base_url=None: _RecordingXai(
+        status="incomplete", text="", incomplete_reason="content_filter"))
+    with pytest.raises(RuntimeError, match="declined"):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai", api_key="fake")
+    refusal = SimpleNamespace(content=[SimpleNamespace(type="refusal", refusal="I can't help with that.")])
+    monkeypatch.setattr(vision_ocr, "OpenAI", lambda api_key=None, base_url=None: _RecordingXai(
+        output=[refusal], text=""))
+    with pytest.raises(RuntimeError, match="declined to transcribe this page: I can't help with that."):
+        vision_ocr.extract_page_with_vision(_tiny_png_bytes(), provider="xai", api_key="fake")
+
+
 def test_prompt_asks_for_one_block_per_paragraph_and_the_unsure_words():
     prompt = vision_ocr.PROMPT
     assert "ONE BLOCK PER PARAGRAPH" in prompt

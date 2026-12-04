@@ -2755,3 +2755,27 @@ mark.confidence-check { background: var(--confidence-check); }
 .scan-box-check { border-color: var(--confidence-check-line); }
 .scan-box-check.is-current { box-shadow: 0 0 0 1px #fff, 0 0 0 5px rgba(42, 92, 153, 0.3); }
 .confidence-layer mark.confidence-check.is-current { box-shadow: 0 0 0 2px var(--confidence-check-line); }
+
+/* --- Unfinished reviews (Data Store): page-by-page reviews someone chose to
+   finish later, to carry on with (see loadUnfinishedReviews in app.js). --- */
+.unfinished-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.unfinished-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.unfinished-text { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.unfinished-name { overflow-wrap: anywhere; }
+.unfinished-actions { display: flex; gap: 0.5rem; flex: none; }
+@media (max-width: 700px) {
+  .unfinished-item { flex-direction: column; align-items: stretch; }
+  .unfinished-actions { justify-content: flex-end; }
+}
+
+/* "Handwritten question slips? Use the QnA tab" under Data Store's heading. */
+.slips-pointer { margin: 0.4rem 0 0; }

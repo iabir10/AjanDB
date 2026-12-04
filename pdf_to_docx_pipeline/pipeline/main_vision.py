@@ -11,6 +11,10 @@ Usage:
     # or, with an OpenAI key instead:
     export OPENAI_API_KEY=sk-...
     python -m pipeline.main_vision input.pdf output.docx --provider openai --model gpt-6.2-sol
+
+    # or, with an xAI (Grok) key:
+    export XAI_API_KEY=...
+    python -m pipeline.main_vision input.pdf output.docx --provider xai --model grok-4.7
 """
 import argparse
 import cv2
@@ -127,17 +131,18 @@ def main():
         description="Digitise a mixed-content PDF into a .docx using a vision-LLM for scanned pages")
     parser.add_argument("input_pdf")
     parser.add_argument("output_docx")
-    parser.add_argument("--provider", choices=["anthropic", "openai"], default=None,
+    parser.add_argument("--provider", choices=["anthropic", "openai", "xai"], default=None,
                          help="Which vision API to call (default 'anthropic', or "
                               "$VISION_LLM_PROVIDER). Needs the matching API key set: "
-                              "ANTHROPIC_API_KEY or OPENAI_API_KEY - neither is the same "
-                              "as a claude.ai or ChatGPT Plus subscription.")
+                              "ANTHROPIC_API_KEY, OPENAI_API_KEY or XAI_API_KEY - none is "
+                              "the same as a claude.ai, ChatGPT or Grok subscription.")
     parser.add_argument("--model", default=None,
                          help="Defaults to the provider's recommended model. For anthropic: "
                               "claude-opus-5-5 (default), claude-fable-5-2 (hardest pages), "
                               "claude-sonnet-5-5 or claude-haiku-5-5 (cheaper, faster). For "
                               "openai: gpt-6.2-sol (default), gpt-6.2-astra (hardest pages), "
-                              "gpt-6.1-terra or gpt-6-luna (cheaper, faster).")
+                              "gpt-6.1-terra or gpt-6-luna (cheaper, faster). For xai: "
+                              "grok-4.7 (default) or grok-4.3 (cheaper).")
     parser.add_argument("--dpi", type=int, default=200,
                          help="Render DPI for scanned pages sent to the model")
     args = parser.parse_args()

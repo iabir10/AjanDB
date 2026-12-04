@@ -83,6 +83,28 @@ def test_suggest_category_calls_openai_when_provider_selected(monkeypatch):
     assert label == "Recipes"
 
 
+def test_suggest_category_calls_grok_when_provider_selected(monkeypatch):
+    from types import SimpleNamespace
+    sent = {}
+
+    def fake_openai(api_key=None, base_url=None):
+        def create(**kwargs):
+            sent.update(kwargs, base_url=base_url)
+            return SimpleNamespace(output_text="Field Reports", status="completed", output=[])
+        return SimpleNamespace(responses=SimpleNamespace(create=create))
+
+    monkeypatch.setattr(categorize.responses_api, "OpenAI", fake_openai)
+    label = categorize.suggest_category("Notes from the site visit.", provider="xai", api_key="xai-key")
+    assert label == "Field Reports"
+    assert sent["base_url"] == "https://api.x.ai/v1" and sent["store"] is False and sent["model"] == "grok-4.7"
+
+
+def test_suggest_category_for_grok_needs_the_xai_key(monkeypatch):
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-not-for-xai")
+    assert categorize.suggest_category("Some text.", provider="xai") is None  # no xAI key: no guess
+
+
 def test_suggest_category_strips_embedded_images_from_the_excerpt(monkeypatch):
     captured = {}
 

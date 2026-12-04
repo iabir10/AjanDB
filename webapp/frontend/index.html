@@ -50,8 +50,9 @@
         <p class="hint small">
           Kept only in <strong>this browser</strong> and sent only with your own requests to this
           app - never saved on the server. These are billed-by-usage developer keys
-          (console.anthropic.com, platform.openai.com, the Azure Portal's Speech resource), not a
-          claude.ai / ChatGPT subscription. Leave a field blank to use the server's own key.
+          (console.anthropic.com, platform.openai.com, console.x.ai, the Azure Portal's Speech
+          resource), not a claude.ai / ChatGPT / Grok subscription. Leave a field blank to use the
+          server's own key.
         </p>
         <div class="row">
           <label for="anthropic-key-input">Anthropic key</label>
@@ -64,6 +65,12 @@
           <input type="password" id="openai-key-input" placeholder="sk-..." autocomplete="off"
                  aria-describedby="openai-key-hint">
           <span id="openai-key-hint" class="key-hint" role="status"></span>
+        </div>
+        <div class="row">
+          <label for="xai-key-input">xAI (Grok) key</label>
+          <input type="password" id="xai-key-input" placeholder="from console.x.ai" autocomplete="off"
+                 aria-describedby="xai-key-hint">
+          <span id="xai-key-hint" class="key-hint" role="status"></span>
         </div>
         <div class="row">
           <label for="azure-speech-key-input">Azure Speech key</label>
@@ -93,8 +100,21 @@
         <h2>Data Store</h2>
         <p>Add books and documents to the library. Scanned PDFs are read page by page (text, OCR or a
           vision model, and handwriting detection) and stored as searchable text.</p>
+        <p class="hint small slips-pointer">Handwritten question slips? Use the
+          <a href="#qna" id="slips-to-qna-link">QnA tab</a> - it reads every page in the background
+          and lets you check them at your own pace.</p>
       </div>
     </div>
+
+    <!-- Reviews someone chose to finish later (or just left): carry on from
+         here. Filled by loadUnfinishedReviews in app.js; hidden when empty and
+         while a review is on screen. -->
+    <section id="unfinished-card" class="card unfinished-card hidden" aria-labelledby="unfinished-title">
+      <div class="card-section">
+        <p id="unfinished-title" class="section-label">Unfinished reviews</p>
+        <ul id="unfinished-list" class="unfinished-list"></ul>
+      </div>
+    </section>
 
     <!-- Folded away while a page-by-page review is on screen (focus mode -
          see setReviewFocus in app.js); it all comes back when the review ends. -->
@@ -154,8 +174,8 @@
               <span class="choice-title">Vision model</span>
               <span class="badge badge-info">Most accurate</span>
             </span>
-            <span class="choice-desc">Claude or GPT reads each page image - best for faded, handwritten or Thai pages.
-              Uses an API key; billed per page.</span>
+            <span class="choice-desc">Claude, GPT or Grok reads each page image - best for faded, handwritten or Thai
+              pages. Uses an API key; billed per page.</span>
           </label>
         </div>
         <!-- Only shown for the vision model. Each label is kept together with its
@@ -167,6 +187,7 @@
               <select id="upload-provider-select" disabled>
                 <option value="anthropic">Claude</option>
                 <option value="openai">GPT (OpenAI)</option>
+                <option value="xai">Grok (xAI)</option>
               </select>
             </span>
             <span class="field">
@@ -388,6 +409,7 @@
         <select id="verify-provider-select">
           <option value="anthropic">Claude</option>
           <option value="openai">GPT (OpenAI)</option>
+          <option value="xai">Grok (xAI)</option>
         </select>
         <label for="verify-model-select" class="sr-only">Second model</label>
         <select id="verify-model-select"></select>
@@ -442,7 +464,8 @@
         </label>
         <button id="review-skip-btn" class="ghost" type="button">Skip (don't save)</button>
         <button id="review-retry-btn" class="ghost hidden" type="button">Retry this page</button>
-        <button id="review-cancel-btn" class="ghost" type="button">Cancel review</button>
+        <button id="review-cancel-btn" class="ghost" type="button"
+                title="Stop here and carry on later - approved pages stay saved, and this page is kept as it is">Finish later</button>
         <button id="review-approve-btn" type="button">Approve &amp; Save <kbd>Ctrl+Enter</kbd></button>
         <!-- Shown instead of the four above while an earlier, saved page is open. -->
         <button id="review-back-btn" class="ghost hidden" type="button">Back to the page I was on</button>
@@ -596,6 +619,7 @@
               <select id="chat-provider-select">
                 <option value="anthropic">Claude</option>
                 <option value="openai">GPT (OpenAI)</option>
+                <option value="xai">Grok (xAI)</option>
               </select>
             </span>
             <label for="chat-model-select" class="sr-only">Model</label>
@@ -658,8 +682,9 @@
     <div class="page-head">
       <div>
         <h2>QnA</h2>
-        <p>Handwritten question slips, in Thai or English. Claude reads every page, then you check each
-          page against its scan and mark it done.</p>
+        <p>Handwritten question slips, in Thai or English. The model you pick reads every page in the
+          background, then you check each page against its scan and mark it done. Each page is kept once
+          you save it or mark it done, so you can stop and come back to the document any time.</p>
       </div>
     </div>
 
@@ -687,9 +712,30 @@
         </label>
         <p id="qna-file-error" class="field-error hidden" role="alert"></p>
       </div>
+      <!-- Which model reads the slips. Rebuilt from GET /api/models like Data
+           Store's picker; the choice is remembered per provider (ajandb_qna_model_*). -->
+      <div class="card-section">
+        <p class="section-label">Model</p>
+        <div class="row engine-row vision-settings">
+          <span class="field">
+            <label for="qna-provider-select">Provider</label>
+            <select id="qna-provider-select">
+              <option value="anthropic">Claude</option>
+              <option value="openai">GPT (OpenAI)</option>
+              <option value="xai">Grok (xAI)</option>
+            </select>
+          </span>
+          <span class="field">
+            <label for="qna-model-select">Model</label>
+            <select id="qna-model-select" aria-describedby="qna-model-hint qna-handwriting-note"></select>
+          </span>
+        </div>
+        <p id="qna-model-hint" class="hint small model-hint"></p>
+        <p id="qna-handwriting-note" class="model-warning hidden"></p>
+      </div>
       <div class="card-footer">
         <p id="qna-file-hint" class="hint small">Needs an Anthropic key (<strong>API keys</strong>, top right,
-          or the server's own) - roughly US$0.06 per page.</p>
+          or the server's own).</p>
         <button id="qna-upload-btn">Upload &amp; transcribe</button>
       </div>
     </div>
@@ -765,7 +811,7 @@
           </div>
           <p class="hint small">
             <span class="qna-typo-sample">Red wavy underline</span> = possible Thai typo - click it for
-            suggestions. <mark class="qna-unsure">Yellow</mark> = Claude wasn't sure - check the word,
+            suggestions. <mark class="qna-unsure">Yellow</mark> = the model wasn't sure - check the word,
             then remove its &#10214; &#10215; marks.
           </p>
           <label for="qna-clean">Clean version (one paragraph)</label>

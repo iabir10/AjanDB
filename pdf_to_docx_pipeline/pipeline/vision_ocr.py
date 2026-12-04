@@ -19,20 +19,22 @@ ocr.py's output quality isn't good enough - not as the default for every
 PDF. A sensible policy: try the classical pipeline first (main.py), and
 only fall back to this one for pages/documents where it clearly fails.
 
-Two providers, same prompt/output contract - pick whichever API key you
+Three providers, same prompt/output contract - pick whichever API key you
 actually have:
   - "anthropic" (default): claude-opus-5-5; claude-fable-5-2 for the very
     hardest pages, claude-sonnet-5-5 / claude-haiku-5-5 for cheaper, faster
     runs on clean print. Needs ANTHROPIC_API_KEY.
   - "openai": gpt-6.2-sol; gpt-6.2-astra (most capable), gpt-6.1-terra,
     gpt-6-luna (cheapest). Needs OPENAI_API_KEY.
+  - "xai": grok-4.7; grok-4.3 (cheaper). Needs XAI_API_KEY.
 (The webapp's model picker lists these with prices - webapp/backend/models.py.)
-Neither key is the same thing as a claude.ai or ChatGPT Plus subscription -
-both are separate, billed-by-usage API credentials from each provider's own
-developer console.
+None of the keys is the same thing as a claude.ai, ChatGPT or Grok
+subscription - all are separate, billed-by-usage API credentials from each
+provider's own developer console.
 
-The current models of both providers reason before they answer, and that
-reasoning counts against the output-token limit - hence the generous
+The current models of all three providers reason before they answer; for
+Anthropic and OpenAI that reasoning counts against the output-token limit
+(xAI's limit covers only the visible answer) - hence the generous
 _MAX_OUTPUT_TOKENS below (only tokens actually generated are billed).
 """
 import base64
@@ -50,6 +52,7 @@ DEFAULT_MODEL_BY_PROVIDER = {
     # picker shows (with the cheaper/stronger alternatives and prices).
     "anthropic": "claude-opus-5-5",
     "openai": "gpt-6.2-sol",
+    "xai": "grok-4.7",
 }
 
 # Reasoning tokens count against this limit on the current models of both
@@ -236,8 +239,8 @@ def _parse_model_json(raw: str) -> dict:
     ) from original_error
 
 
-_API_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
-_PROVIDER_DISPLAY_NAME = {"anthropic": "Anthropic", "openai": "OpenAI"}
+_API_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY"}
+_PROVIDER_DISPLAY_NAME = {"anthropic": "Anthropic", "openai": "OpenAI", "xai": "xAI"}
 
 
 def _cut_off_error(model: str) -> RuntimeError:
@@ -305,6 +308,52 @@ def _call_openai(png_bytes: bytes, model: str, api_key: str) -> str:
     return choice.message.content or ""
 
 
+# xAI's API takes the OpenAI SDK pointed at its own address, as xAI's docs
+# show. Pages go through its Responses API, where xAI documents image input,
+# with store=False: by default xAI keeps every response for 30 days ("New
+# responses will be stored for 30 days and then permanently deleted"), and a
+# scanned page can be someone's private writing. (docs.x.ai, 3 Dec 2026.)
+XAI_BASE_URL = "https://api.x.ai/v1"
+
+
+def responses_output_text(response, model: str) -> str:
+    """The answer text of a Responses API call (xAI's, or OpenAI's), or a
+    clear error for one that didn't finish: declined (a "refusal" output
+    item, or stopped by a content filter) or cut off before the end."""
+    for item in getattr(response, "output", None) or []:
+        for part in getattr(item, "content", None) or []:
+            if getattr(part, "type", None) == "refusal":
+                reason = getattr(part, "refusal", "") or ""
+                raise RuntimeError(f"{model} declined to transcribe this page" +
+                                   (f": {reason}" if reason else " - retry it, or pick a different model for it."))
+    if getattr(response, "status", None) == "incomplete":
+        details = getattr(response, "incomplete_details", None)
+        if getattr(details, "reason", None) == "content_filter":
+            raise RuntimeError(f"{model} declined to transcribe this page (a content filter) - "
+                               "retry it, or pick a different model for it.")
+        raise _cut_off_error(model)
+    return response.output_text or ""
+
+
+def _call_xai(png_bytes: bytes, model: str, api_key: str) -> str:
+    client = OpenAI(api_key=api_key, base_url=XAI_BASE_URL)
+    response = client.responses.create(
+        model=model,
+        # Counts only the visible answer on xAI (its reasoning is extra).
+        max_output_tokens=_MAX_OUTPUT_TOKENS,
+        store=False,
+        input=[{
+            "role": "user",
+            "content": [
+                {"type": "input_image", "detail": "high",
+                 "image_url": f"data:image/png;base64,{_encode_image(png_bytes)}"},
+                {"type": "input_text", "text": PROMPT},
+            ],
+        }],
+    )
+    return responses_output_text(response, model)
+
+
 def supports_logprobs(model: str | None) -> bool:
     """Whether `model` can return per-token log-probabilities (see
     extract_page_with_vision_logprobs). Only OpenAI's older non-reasoning
@@ -314,7 +363,7 @@ def supports_logprobs(model: str | None) -> bool:
     return (model or DEFAULT_MODEL_BY_PROVIDER["openai"]).lower().startswith(("gpt-4o", "gpt-4.1"))
 
 
-_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai}
+_CALLERS = {"anthropic": _call_anthropic, "openai": _call_openai, "xai": _call_xai}
 
 
 def extract_page_with_vision(png_bytes: bytes, model: str = None, api_key: str = None,
@@ -322,12 +371,12 @@ def extract_page_with_vision(png_bytes: bytes, model: str = None, api_key: str =
     """Sends one rendered page image to a vision-LLM and returns a list of
     blocks, each with pixel-space bbox coordinates already converted from
     the model's normalized (0-1) output. `provider` picks which API this
-    calls ("anthropic" or "openai", default "anthropic" or
+    calls ("anthropic", "openai" or "xai", default "anthropic" or
     $VISION_LLM_PROVIDER); `model` defaults to that provider's flagship
     model if omitted."""
     provider = (provider or os.environ.get("VISION_LLM_PROVIDER") or DEFAULT_PROVIDER).lower()
     if provider not in _CALLERS:
-        raise ValueError(f"Unknown vision LLM provider {provider!r} - expected 'anthropic' or 'openai'")
+        raise ValueError(f"Unknown vision LLM provider {provider!r} - expected 'anthropic', 'openai' or 'xai'")
     model = model or DEFAULT_MODEL_BY_PROVIDER[provider]
 
     env_var = _API_KEY_ENV_VAR[provider]

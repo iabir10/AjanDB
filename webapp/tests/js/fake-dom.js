@@ -51,7 +51,14 @@ function makeElement(tag = "div", id = "") {
     selectionStart: 0, selectionEnd: 0,
     setSelectionRange(start, end) { el.selectionStart = start; el.selectionEnd = end; },
     play() { return Promise.resolve(); }, pause() {},
-    querySelector() { return makeElement(); }, querySelectorAll() { return []; },
+    // The same child for the same selector, so a test can click a button
+    // app.js found inside an element it filled with innerHTML.
+    querySelector(sel) {
+      el._children ||= new Map();
+      if (!el._children.has(sel)) el._children.set(sel, makeElement());
+      return el._children.get(sel);
+    },
+    querySelectorAll() { return []; },
     closest() { return null; }, contains() { return false; },
     getBoundingClientRect() { return { left: 0, top: 0, bottom: 0, right: 0, width: 0, height: 0 }; },
   };

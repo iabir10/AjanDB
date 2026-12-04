@@ -88,7 +88,62 @@ Follow-up the same day, after a local run of the 1-page test file. GPT-6 Luna re
 - **Data Store form:** picking any other listed model shows a note naming them (`renderHandwritingNote` in app.js).
 - **Not shown:** for a typed-in model id, or when the list marks no models.
 
-Suites after these fixes: **402 passed** (webapp; one of these runs all 99 Node frontend tests) and **68 passed** (pipeline).
+The owner's feedback the same day ("Jip"): keep QnA as its own tab, give it a model picker, add a way to stop a review and carry on later, and add Grok (the tester uses it). Provider facts were checked on docs.x.ai (now docs.grok.com) and developers.openai.com.
+
+**Grok (xAI) is a third provider.**
+- **Key:** set in the API keys menu, kept in the browser like the others. `XAI_API_KEY` is the server-side fallback.
+- **Format checks:** xAI documents no key format. So `_check_client_key` and `apiKeyProblem` only catch an Anthropic or OpenAI key pasted into the xAI field.
+- **Models:** `grok-4.7` (recommended; tagged for handwriting under the rule, not yet tested on slips) and `grok-4.3` (cheaper).
+- **Pages:** Grok reads pages through `vision_ocr._call_xai`, which uses the OpenAI SDK pointed at `api.x.ai`. It goes through the Responses API with `store=False`; by default xAI keeps every response for 30 days.
+- **Text features:** categories and Data Generation call Grok through the new `backend/responses_api.py`, also with `store=False`.
+- **Wiring:** every request type gained `xai_api_key`, and `_resolve_client_key` takes it.
+
+**QnA has a model picker.**
+- **Choices:** Claude, GPT or Grok; the default is still Claude Opus 5.5.
+- **Saved per document:** a document keeps its provider and model in two new columns, `qna_documents.provider` / `model`, added on startup. A retry uses the same model. Older documents count as Claude Opus 5.5.
+- **Readers:** GPT and Grok use the Responses API's structured output (`responses.parse`, `text_format=PageTranscription`, `store=False`). GPT also gets reasoning effort `high`.
+- **Claude settings:** a Claude model gets `effort` only if the catalog lists it, and the server-side fallback only if it supports one (`models.CLAUDE_FALLBACK_MODELS`).
+- **Failures:** a declined or cut-off answer becomes a failed page, which can be retried.
+- **Why:** QnA used to refuse an upload without an Anthropic key, which is what the user hit while testing with GPT.
+
+**Finish later.** "Cancel review" became **Finish later**.
+- **Draft:** the page on screen, with its edits and tick, is kept as a `draft` in the review's resume settings (`sources.save_draft`). `review.resume` shows it again without reading the page a second time. The draft is dropped once the review moves past that page.
+- **Unfinished reviews:** Data Store gets an **Unfinished reviews** card, listing each review with *next page · saved · model* and Resume / Discard buttons.
+  - Endpoints: `GET /api/reviews/unfinished`, `POST /api/reviews/resume`, `POST /api/reviews/discard`. These work before any page is approved, when there's no book yet.
+  - The resume settings now record their book and time, so they can be listed by name. Settings written by older versions are matched against the library.
+- **QnA:** QnA already kept each page once it was saved or marked done; its heading now says so.
+- **Pointer:** Data Store's heading points handwritten question slips to the QnA tab.
+
+New tests:
+- **New file:** `tests/js/finish-later.test.js`.
+- **Pipeline:** Grok cases in the pipeline's `test_vision_ocr.py`.
+- **Webapp:** cases in `test_qna.py`, `test_review.py`, `test_main.py`, `test_categorize.py`, `test_book_compiler.py` and `test_sources.py`.
+- **Test harness:** the fake DOM's `querySelector` now returns the same element for the same selector, so a test can click a button inside a list item.
+
+A review pass over that work then fixed the following.
+- **Finish later pressed while Approve was still reading the next page** tore the session down under the read: the paid-for page was lost, and resuming went back to the page already approved.
+  - Approve, Skip, Retry and Finish later now take a per-session lock (`review._locked`), so Finish later waits and keeps that next page.
+  - The browser waits for the request in flight too (`reviewInFlight`), and an Approve answering after its review has ended no longer brings the panel back.
+- **A failed read left the resume point on the page just approved.** `_advance` now records progress before reading the next page.
+- **A review still open on the server**, after a browser reload or in another window, was listed as unfinished, and Resume started a second session beside it.
+  - `review.end_open_sessions` now closes the old session (Discard too), and the page it had waiting is shown rather than read again.
+  - The list marks such reviews `open_now`.
+- **Resuming a Classical OCR review** checked API keys it never uses.
+- **QnA accepted a model of another provider**, which would have failed every page. It's now refused up front.
+- **A failed Resume** showed in a toast that faded. The error now stays on the review's row.
+- **Grok text calls** sent the prompt as a bare string, a form only OpenAI documents. They now use the message list xAI's docs show.
+- **Wording:**
+  - Two-provider wording updated in docs, comments and `deploy.sh`.
+  - QnA's legend said "Claude wasn't sure".
+  - A missing model list called Grok "Claude".
+
+Asked afterwards: can someone resuming another person's unfinished review spend that person's API key? No. Keys are never written anywhere on the server. The resume settings and the draft don't hold one, and neither does the database. The key lives only in each browser, and in memory while that person's own review is open.
+- **Resuming:** the kept page is shown without a new read, so nobody is billed for it. Every page after that is read with the resumer's key.
+- **QnA:** a QnA retry is billed to whoever presses Retry.
+- **Tests:** `test_a_review_carried_on_by_someone_else_never_uses_the_first_persons_key` and the QnA retry test pin this down.
+- **Taking over an open review:** resuming a review that's open right now closes it there, and its unsaved edits would be lost. Resume now asks first, since that could be someone else at work.
+
+Suites after these fixes: **422 passed** (webapp; one of these runs all 109 Node frontend tests) and **71 passed** (pipeline).
 
 ## Findings, ordered by priority
 

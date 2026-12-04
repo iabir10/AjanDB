@@ -17,7 +17,13 @@ unchanged.
 PROVIDERS = [
     {"id": "anthropic", "label": "Claude (Anthropic)"},
     {"id": "openai", "label": "GPT (OpenAI)"},
+    {"id": "xai", "label": "Grok (xAI)"},
 ]
+
+# The environment variable each provider's server-side key is read from, when
+# a browser doesn't send one.
+API_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY"}
+PROVIDER_NAME = {"anthropic": "Anthropic", "openai": "OpenAI", "xai": "xAI"}
 
 # First entry per provider is that provider's default. `label` is what the
 # dropdown shows (kept short so the picker fits beside its label);
@@ -54,7 +60,25 @@ MODELS = {
         {"id": "gpt-6-luna", "label": "GPT-6 Luna (cheapest)",
          "description": "OpenAI's most efficient model, for high-volume work - $0.10 / $0.50."},
     ],
+    # docs.x.ai (now docs.grok.com), checked 3 Dec 2026: both take images
+    # and structured output. Older 4.6 / 4.5 / 4.20 releases aren't listed -
+    # 4.6 and 4.5 cost the same as 4.7. Prices double for a prompt of
+    # 200k+ tokens, far beyond a page.
+    "xai": [
+        {"id": "grok-4.7", "label": "Grok 4.7 (recommended)", "handwriting": True,
+         "description": "xAI's most capable model - $2 / $6."},
+        {"id": "grok-4.3", "label": "Grok 4.3 (cheaper)",
+         "description": "Cheaper and quicker, for clean printed pages - $1.25 / $2.50."},
+    ],
 }
+
+# Claude models that accept the server-side refusal fallback (a page a
+# safety classifier declines by mistake is re-run on another model). Claude
+# Haiku 5.5 has none, and older models predate it. The pipeline's own copy
+# is pipeline/vision_ocr.py's _ANTHROPIC_FALLBACK_MODELS.
+CLAUDE_FALLBACK_MODELS = frozenset({
+    "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
+})
 
 DEFAULT_PROVIDER = "anthropic"
 DEFAULT_MODEL_BY_PROVIDER = {provider: entries[0]["id"] for provider, entries in MODELS.items()}
@@ -87,3 +111,12 @@ def normalize_model(model: str | None) -> str | None:
     (meaning "the provider's default")."""
     model = (model or "").strip()
     return model or None
+
+
+def display_name(provider: str | None, model_id: str | None) -> str:
+    """A model's short name - "Grok 4.7" for the entry labelled "Grok 4.7
+    (recommended)" - or the id itself for one the catalog doesn't list."""
+    for entry in MODELS.get(provider or "", []):
+        if entry["id"] == model_id:
+            return entry["label"].split(" (")[0]
+    return model_id or ""

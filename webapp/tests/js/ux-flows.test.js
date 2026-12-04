@@ -180,13 +180,13 @@ test("a review takes the screen: the form folds away and the panel says where it
   assert.equal(app.$("review-loading-text").textContent, "Couldn't read page 3: the model is busy");
   assert.equal(hidden(app, "review-loading-retry-btn"), false);
 
-  // Stopping brings the form back, with what was saved and where to carry on.
+  // Finishing later brings the form back, with what was saved and where to carry on.
   await app.$("review-cancel-btn").fire("click");
   assert.equal(hidden(app, "upload-form-card"), false);
   assert.equal(hidden(app, "review-panel"), true);
   assert.equal(app.$("upload-job").classList.contains("is-info"), true);
-  assert.equal(app.$("upload-job-title").textContent, "Review stopped - scan.pdf");
-  assert.match(app.$("upload-job-meta").textContent, /^1 page saved so far - carry on any time with "Resume conversion"/);
+  assert.equal(app.$("upload-job-title").textContent, "Saved for later - scan.pdf");
+  assert.match(app.$("upload-job-meta").textContent, /^1 page saved\. Carry on any time from Unfinished reviews/);
 });
 
 const BOOKS = [

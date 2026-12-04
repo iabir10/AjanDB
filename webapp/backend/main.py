@@ -303,13 +303,22 @@ def _check_client_key(provider: str, key: str | None) -> str | None:
     if key is None or not key.strip():
         return None
     key = key.strip()
-    name, prefix, (other_name, other_prefix) = _KEY_RULES[provider]
-    where = f"The {name} key in the API Keys panel"
+    where = f"The {models.PROVIDER_NAME[provider]} key in the API Keys panel"
     fix = "Clear the field and paste the key again from your provider's API keys page."
     if any(c.isspace() or ord(c) < 32 for c in key):
         raise InvalidClientKey(
             f"{where} contains spaces or line breaks, so other text was probably pasted along "
             f"with it. {fix}")
+    if provider == "xai":
+        # xAI's docs give no key format, so only another provider's key is
+        # caught - "sk-ant-" checked before the shorter "sk-".
+        for owner in ("anthropic", "openai"):
+            owner_name, owner_prefix, _ = _KEY_RULES[owner]
+            if key.startswith(owner_prefix):
+                raise InvalidClientKey(f"{where} looks like an {owner_name} key (it starts with "
+                                       f"'{owner_prefix}'). Paste it into the {owner_name} field instead.")
+        return key
+    name, prefix, (other_name, other_prefix) = _KEY_RULES[provider]
     if provider == "openai" and key.startswith(other_prefix):
         raise InvalidClientKey(f"{where} looks like an {other_name} key (it starts with "
                                f"'{other_prefix}'). Paste it into the {other_name} field instead.")
@@ -372,16 +381,18 @@ def _save_upload(file: UploadFile, suffix: str) -> str:
 
 
 def _resolve_client_key(provider: str | None, anthropic_key: str | None,
-                         openai_key: str | None) -> str | None:
+                         openai_key: str | None, xai_key: str | None = None) -> str | None:
     """Picks whichever browser-supplied key matches `provider` (defaulting
     to "anthropic", same default every provider-aware module here uses).
     Returns None when the matching key wasn't supplied - callers then fall
     back to the backend's own environment variables, unchanged. Raises
     InvalidClientKey if the matching key is malformed (see _check_client_key);
-    the other provider's key isn't checked, since it won't be used."""
+    the other providers' keys aren't checked, since they won't be used."""
     resolved_provider = (provider or "anthropic").lower()
     if resolved_provider == "openai":
         return _check_client_key("openai", openai_key)
+    if resolved_provider == "xai":
+        return _check_client_key("xai", xai_key)
     return _check_client_key("anthropic", anthropic_key)
 
 
@@ -427,10 +438,10 @@ def _upload_log(job_id: str, message: str):
 def _run_upload_job(job_id: str, tmp_path: str, filename: str, ext: str,
                      engine: str, provider: str | None, model: str | None,
                      category: str | None, anthropic_api_key: str | None,
-                     openai_api_key: str | None, dpi: int):
+                     openai_api_key: str | None, dpi: int, xai_api_key: str | None = None):
     try:
         _run_upload_job_steps(job_id, tmp_path, filename, ext, engine, provider, model, category,
-                              anthropic_api_key, openai_api_key, dpi)
+                              anthropic_api_key, openai_api_key, dpi, xai_api_key)
     except Exception as e:
         # Anything after conversion - claiming a name, saving the original,
         # the database insert - must still end the job, or the browser polls
@@ -445,14 +456,14 @@ def _run_upload_job(job_id: str, tmp_path: str, filename: str, ext: str,
 def _run_upload_job_steps(job_id: str, tmp_path: str, filename: str, ext: str,
                           engine: str, provider: str | None, model: str | None,
                           category: str | None, anthropic_api_key: str | None,
-                          openai_api_key: str | None, dpi: int):
+                          openai_api_key: str | None, dpi: int, xai_api_key: str | None = None):
     _upload_log(job_id, f"Starting: {filename} (engine={engine}, provider={provider or 'default'})")
 
     def _progress(page_number: int, total_pages: int):
         _upload_log(job_id, f"Converting page {page_number + 1}/{total_pages}...")
 
     try:
-        vision_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key)
+        vision_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
         chunks = convert.convert_to_markdown(
             tmp_path, filename, engine=engine, provider=provider, model=model,
             api_key=vision_key, dpi=dpi, progress=_progress)
@@ -487,6 +498,9 @@ def _run_upload_job_steps(job_id: str, tmp_path: str, filename: str, ext: str,
         elif openai_api_key:
             resolved_category = categorize.suggest_category(
                 sample_text, provider="openai", api_key=openai_api_key) or "Uncategorized"
+        elif xai_api_key:
+            resolved_category = categorize.suggest_category(
+                sample_text, provider="xai", api_key=xai_api_key) or "Uncategorized"
         else:
             resolved_category = categorize.suggest_category(
                 sample_text, provider=provider, model=model) or "Uncategorized"
@@ -519,15 +533,16 @@ async def upload(
     category: str | None = Form(None),
     anthropic_api_key: str | None = Form(None),
     openai_api_key: str | None = Form(None),
+    xai_api_key: str | None = Form(None),
     dpi: int = Form(convert.VISION_DPI_DEFAULT),
 ):
     """`engine`="vision" routes scanned PDF pages through a per-page LLM call
-    (`provider`: "anthropic" or "openai") instead of local Tesseract - see
-    convert.pdf_to_markdown_vision. Needs the matching API key, either typed
-    into the frontend (sent here as `anthropic_api_key`/`openai_api_key` -
-    stored only in the browser, never persisted server-side) or set as
-    ANTHROPIC_API_KEY/OPENAI_API_KEY in the backend's environment; neither
-    is the same as a claude.ai/ChatGPT Plus subscription.
+    (`provider`: "anthropic", "openai" or "xai") instead of local Tesseract -
+    see convert.pdf_to_markdown_vision. Needs the matching API key, either
+    typed into the frontend (sent here as `anthropic_api_key`/`openai_api_key`/
+    `xai_api_key` - stored only in the browser, never persisted server-side)
+    or set as ANTHROPIC_API_KEY/OPENAI_API_KEY/XAI_API_KEY in the backend's
+    environment; none is the same as a claude.ai/ChatGPT/Grok subscription.
 
     `dpi` only matters for the vision engine - the resolution of the page
     image actually sent to the model (see convert.pdf_to_markdown_vision);
@@ -551,7 +566,7 @@ async def upload(
     model = models.normalize_model(model)
     if engine == "vision":
         # Malformed key -> 400 now, rather than a job that fails a moment later.
-        _resolve_client_key(provider, anthropic_api_key, openai_api_key)
+        _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
 
     tmp_path = await run_in_threadpool(_save_upload, file, ext)
 
@@ -560,7 +575,7 @@ async def upload(
     threading.Thread(
         target=_run_upload_job,
         args=(job_id, tmp_path, file.filename, ext, engine, provider, model,
-              category, anthropic_api_key, openai_api_key, dpi),
+              category, anthropic_api_key, openai_api_key, dpi, xai_api_key),
         daemon=True,
     ).start()
 
@@ -604,6 +619,7 @@ async def review_start(
     category: str | None = Form(None),
     anthropic_api_key: str | None = Form(None),
     openai_api_key: str | None = Form(None),
+    xai_api_key: str | None = Form(None),
     auto_validate: bool = Form(False),
     ensemble_verify: bool = Form(False),
     dpi: int = Form(convert.VISION_DPI_DEFAULT),
@@ -627,7 +643,7 @@ async def review_start(
         raise HTTPException(400, f"Unknown conversion engine {engine!r} - expected 'classical' or 'vision'")
 
     model = models.normalize_model(model)
-    api_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key)
+    api_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
 
     tmp_path = await run_in_threadpool(_save_upload, file, ext)
 
@@ -703,10 +719,11 @@ def review_retry(session_id: str):
 
 
 class VerifyRequest(BaseModel):
-    provider: str | None = None  # which vision-LLM to cross-check against - "anthropic" (default) or "openai"
+    provider: str | None = None  # which vision-LLM to cross-check against - "anthropic" (default), "openai" or "xai"
     model: str | None = None
     anthropic_api_key: str | None = None  # typed into the frontend - stored only in the browser
     openai_api_key: str | None = None
+    xai_api_key: str | None = None
 
 
 @app.post("/api/review/{session_id}/verify")
@@ -717,7 +734,7 @@ def review_verify(session_id: str, req: VerifyRequest):
     percentage - see review.verify_second_opinion for why this is a more
     trustworthy signal than either model's own confidence score. Doesn't
     touch approve/skip/save state; safe to call more than once."""
-    api_key = _resolve_client_key(req.provider, req.anthropic_api_key, req.openai_api_key)
+    api_key = _resolve_client_key(req.provider, req.anthropic_api_key, req.openai_api_key, req.xai_api_key)
     try:
         return review.verify_second_opinion(
             session_id, provider=req.provider, model=models.normalize_model(req.model), api_key=api_key)
@@ -729,10 +746,22 @@ def review_verify(session_id: str, req: VerifyRequest):
         raise HTTPException(422, f"Failed to get a second opinion: {e}")
 
 
+class ReviewFinishLaterRequest(BaseModel):
+    # The page on screen as the reviewer left it - kept as a draft, so
+    # carrying on later shows it again with these edits instead of paying
+    # for a fresh reading (see review.cancel).
+    markdown: str | None = None
+    needs_review: bool | None = None
+
+
 @app.post("/api/review/{session_id}/cancel")
-def review_cancel(session_id: str):
+def review_cancel(session_id: str, req: ReviewFinishLaterRequest | None = None):
+    """"Finish later": ends the session, keeping every page approved so far
+    and the page on screen as a draft; carry on from Data Store's
+    Unfinished reviews (or the book's Resume conversion)."""
+    req = req or ReviewFinishLaterRequest()
     try:
-        return review.cancel(session_id)
+        return review.cancel(session_id, markdown=req.markdown, needs_review=req.needs_review)
     except KeyError:
         raise HTTPException(404, "Unknown review session")
 
@@ -933,6 +962,23 @@ def delete_book_label(book_id: int, key: str):
 class ResumeReviewRequest(BaseModel):
     anthropic_api_key: str | None = None  # typed into the frontend - stored only in the browser
     openai_api_key: str | None = None
+    xai_api_key: str | None = None
+
+
+def _resume_review(source_filename: str, total_pages: int, req: ResumeReviewRequest) -> dict:
+    loaded = sources.load(source_filename, total_pages)
+    api_key = None
+    if loaded is not None and loaded[1].get("engine") == "vision":  # Classical OCR needs no key
+        api_key = _resolve_client_key(loaded[1].get("provider"), req.anthropic_api_key,
+                                      req.openai_api_key, req.xai_api_key)
+    try:
+        return review.resume(source_filename, total_pages, api_key=api_key)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+    except Exception as e:
+        raise HTTPException(422, f"Failed to convert the next page: {e}")
 
 
 @app.post("/api/books/{book_id}/resume")
@@ -948,19 +994,60 @@ def resume_book_review(book_id: int, req: ResumeReviewRequest):
         conn.close()
     if not identity:
         raise HTTPException(404, "Book not found")
-    source_filename, total_pages = identity
+    return _resume_review(*identity, req)
 
-    loaded = sources.load(source_filename, total_pages)
-    api_key = None
-    if loaded is not None:
-        _, settings = loaded
-        api_key = _resolve_client_key(settings.get("provider"), req.anthropic_api_key, req.openai_api_key)
+
+# --- Unfinished reviews: the page-by-page reviews someone finished later (or
+# simply left), listed on the Data Store tab to carry on from there. Keyed by
+# (source_filename, total_pages), like every book - a review stopped before
+# its first approval has no book in the library yet. ---
+
+class UnfinishedReviewRequest(ResumeReviewRequest):
+    source_filename: str
+    total_pages: int
+
+
+@app.get("/api/reviews/unfinished")
+def list_unfinished_reviews():
+    conn = db.get_connection()
     try:
-        return review.resume(source_filename, total_pages, api_key=api_key)
-    except FileNotFoundError as e:
-        raise HTTPException(404, str(e))
-    except RuntimeError as e:
-        raise HTTPException(503, str(e))
+        books = {(b["source_filename"], b["total_pages"]): b for b in db.list_books(conn)}
+    finally:
+        conn.close()
+    unfinished = []
+    open_now = review.open_books()
+    for entry in sources.list_resumable(known_books=list(books)):
+        identity = (entry["source_filename"], entry["total_pages"])
+        book = books.get(identity)
+        provider = entry.get("provider") or models.DEFAULT_PROVIDER
+        unfinished.append({
+            **entry,
+            # Still open in some window (or left behind by a reload): Resume
+            # takes it over here (see review.end_open_sessions).
+            "open_now": identity in open_now,
+            "pages_saved": book["pages_stored"] if book else 0,
+            # A review started without picking a model reads with the provider's default.
+            "model_name": models.display_name(provider, entry.get("model") or models.DEFAULT_MODEL_BY_PROVIDER.get(provider))
+            if entry.get("engine") == "vision" else "Classical OCR",
+        })
+    return unfinished
+
+
+@app.post("/api/reviews/resume")
+def resume_unfinished_review(req: UnfinishedReviewRequest):
+    return _resume_review(req.source_filename, req.total_pages, req)
+
+
+@app.post("/api/reviews/discard")
+def discard_unfinished_review(req: UnfinishedReviewRequest):
+    """Forgets an unfinished review: its kept copy of the file and the page
+    left on screen (and closes it, if it's still open somewhere). Pages
+    already approved stay in the library."""
+    if not sources.exists(req.source_filename, req.total_pages):
+        raise HTTPException(404, "No unfinished review for that file")
+    review.end_open_sessions(req.source_filename, req.total_pages)
+    sources.delete(req.source_filename, req.total_pages)
+    return {"discarded": True}
 
 
 def _for_export(chunks: list[dict]) -> list[dict]:
@@ -1160,7 +1247,7 @@ def _content_log(job_id: str, message: str):
 def _run_content_job(job_id: str, instruction: str, output_mode: str, generative_mode: str | None,
                       provider: str | None, model: str | None, anthropic_api_key: str | None,
                       openai_api_key: str | None, azure_speech_key: str | None,
-                      azure_speech_region: str | None):
+                      azure_speech_region: str | None, xai_api_key: str | None = None):
     conn = db.get_connection()
     try:
         if output_mode == "copy_paste":
@@ -1170,7 +1257,7 @@ def _run_content_job(job_id: str, instruction: str, output_mode: str, generative
             mode = generative_mode or "text"
             if mode in ("text", "flow"):
                 _content_log(job_id, "Generating content...")
-                api_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key)
+                api_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
                 result = {"kind": "text", **book_compiler.compile_book(
                     instruction, conn, provider=provider, model=model, api_key=api_key, mode=mode)}
             elif mode == "image":
@@ -1179,7 +1266,7 @@ def _run_content_job(job_id: str, instruction: str, output_mode: str, generative
                 result = {"kind": "image", **content_studio.generate_image(instruction, conn, api_key=image_key)}
             elif mode == "video":
                 _content_log(job_id, "Writing narration script...")
-                text_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key)
+                text_key = _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
                 image_key = _resolve_client_key("openai", anthropic_api_key, openai_api_key)
                 result = {"kind": "video", **content_studio.generate_video(
                     instruction, conn, text_provider=provider, text_model=model, text_api_key=text_key,
@@ -1208,10 +1295,11 @@ class ContentGenerateRequest(BaseModel):
     instruction: str
     output_mode: str  # "copy_paste" or "generative"
     generative_mode: str | None = None  # "text" (default), "flow", "image", or "video" - generative only
-    provider: str | None = None  # "anthropic" (default) or "openai" - picks the text model
+    provider: str | None = None  # "anthropic" (default), "openai" or "xai" - picks the text model
     model: str | None = None
     anthropic_api_key: str | None = None  # typed into the frontend - stored only in the browser
     openai_api_key: str | None = None
+    xai_api_key: str | None = None
     azure_speech_key: str | None = None  # only used by generative_mode "video"
     azure_speech_region: str | None = None
 
@@ -1224,7 +1312,8 @@ def start_content_generation(req: ContentGenerateRequest):
         target=_run_content_job,
         args=(job_id, req.instruction, req.output_mode, req.generative_mode, req.provider,
               models.normalize_model(req.model),  # trimmed; blank -> the provider's default
-              req.anthropic_api_key, req.openai_api_key, req.azure_speech_key, req.azure_speech_region),
+              req.anthropic_api_key, req.openai_api_key, req.azure_speech_key, req.azure_speech_region,
+              req.xai_api_key),
         daemon=True,
     ).start()
     return {"job_id": job_id, "status": "processing"}
@@ -1248,15 +1337,23 @@ def _qna_log(job_id: str, message: str):
         _job_logs.setdefault(job_id, []).append(message)
 
 
-def _qna_api_key(anthropic_api_key: str | None) -> str | None:
-    """QnA is Claude-only (it relies on Anthropic's structured output), so
-    unlike the other features there's no OpenAI fallback - fail at request
-    time rather than letting every page of a background job fail one by one."""
-    anthropic_api_key = _check_client_key("anthropic", anthropic_api_key)
-    key = anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise HTTPException(400, "QnA needs an Anthropic API key - add one in the API Keys panel.")
-    return anthropic_api_key  # None -> the client reads the backend's own environment
+def _qna_api_key(provider: str, anthropic_api_key: str | None, openai_api_key: str | None = None,
+                 xai_api_key: str | None = None) -> str | None:
+    """The key for the provider reading this document's slips. Checked at
+    request time rather than letting every page of a background job fail
+    one by one."""
+    key = _resolve_client_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
+    if not (key or os.environ.get(models.API_KEY_ENV_VAR[provider])):
+        name = models.PROVIDER_NAME[provider]
+        raise HTTPException(400, f"QnA with this model needs an {name} API key - add one in the API Keys panel.")
+    return key  # None -> the client reads the backend's own environment
+
+
+def _qna_provider(provider: str | None) -> str:
+    provider = (provider or "anthropic").strip().lower()
+    if provider not in models.API_KEY_ENV_VAR:
+        raise HTTPException(400, f"Unknown provider {provider!r} - expected 'anthropic', 'openai' or 'xai'.")
+    return provider
 
 
 # document_id -> the job currently transcribing it. At most one per document:
@@ -1272,7 +1369,7 @@ def _run_qna_job(job_id: str, document_id: int, api_key: str | None, pdf_path: s
             if pdf_path:
                 _qna_log(job_id, "Splitting the PDF into page images...")
                 total = qna.render_pages(pdf_path, document_id)
-                _qna_log(job_id, f"{total} page(s) ready - transcribing with Claude...")
+                _qna_log(job_id, f"{total} page(s) ready - transcribing with {qna.reader_name(document_id)}...")
             succeeded, failed = qna.transcribe_document(
                 document_id, api_key, log=lambda message: _qna_log(job_id, message))
         except Exception as e:
@@ -1307,10 +1404,21 @@ def _start_qna_job(document_id: int, api_key: str | None, pdf_path: str | None =
 
 
 @app.post("/api/qna/upload")
-async def qna_upload(file: UploadFile = File(...), anthropic_api_key: str | None = Form(None)):
+async def qna_upload(file: UploadFile = File(...), provider: str | None = Form(None),
+                     model: str | None = Form(None), anthropic_api_key: str | None = Form(None),
+                     openai_api_key: str | None = Form(None), xai_api_key: str | None = Form(None)):
+    """Reads every page with `provider`/`model` (default Claude Opus 5.5),
+    which the document keeps - a retry later uses the same model."""
     if os.path.splitext(file.filename or "")[1].lower() != ".pdf":
         raise HTTPException(400, "QnA only accepts PDF files.")
-    api_key = _qna_api_key(anthropic_api_key)
+    provider = _qna_provider(provider)
+    model = models.normalize_model(model) or models.DEFAULT_MODEL_BY_PROVIDER[provider]
+    # Only the listed models: the slips need one known to return their
+    # structured fields, and a model of another provider would fail every page.
+    if model not in {entry["id"] for entry in models.MODELS[provider]}:
+        raise HTTPException(400, f"{model} isn't one of the {models.PROVIDER_NAME[provider]} models QnA "
+                                 "can use - pick one from the list.")
+    api_key = _qna_api_key(provider, anthropic_api_key, openai_api_key, xai_api_key)
     pdf_path = await run_in_threadpool(_save_upload, file, ".pdf")
     try:
         total_pages = qna.pdf_page_count(pdf_path)
@@ -1320,7 +1428,7 @@ async def qna_upload(file: UploadFile = File(...), anthropic_api_key: str | None
 
     conn = db.get_connection()
     try:
-        document_id = db.create_qna_document(conn, file.filename, total_pages)
+        document_id = db.create_qna_document(conn, file.filename, total_pages, provider=provider, model=model)
     finally:
         conn.close()
     job_id, _ = _start_qna_job(document_id, api_key, pdf_path)  # a brand-new document - always a new job
@@ -1329,21 +1437,26 @@ async def qna_upload(file: UploadFile = File(...), anthropic_api_key: str | None
 
 class QnATranscribeRequest(BaseModel):
     anthropic_api_key: str | None = None  # typed into the frontend - stored only in the browser
+    openai_api_key: str | None = None
+    xai_api_key: str | None = None
 
 
 @app.post("/api/qna/documents/{document_id}/transcribe")
 def qna_retry(document_id: int, req: QnATranscribeRequest):
     """Transcribes whatever is still pending or failed (a page that errored,
-    or a job lost to a server restart). Never re-sends a page already in
-    review/done. If this document is already being transcribed, returns
-    that job (`already_running: true`) instead of starting a second one."""
-    api_key = _qna_api_key(req.anthropic_api_key)
+    or a job lost to a server restart) with the model the document was
+    uploaded with. Never re-sends a page already in review/done. If this
+    document is already being transcribed, returns that job
+    (`already_running: true`) instead of starting a second one."""
     conn = db.get_connection()
     try:
-        if not db.get_qna_document(conn, document_id):
-            raise HTTPException(404, "QnA document not found")
+        document = db.get_qna_document(conn, document_id)
     finally:
         conn.close()
+    if not document:
+        raise HTTPException(404, "QnA document not found")
+    api_key = _qna_api_key(_qna_provider(document.get("provider")), req.anthropic_api_key,
+                           req.openai_api_key, req.xai_api_key)
     job_id, started = _start_qna_job(document_id, api_key)
     return {"job_id": job_id, "status": "processing", "already_running": not started}
 

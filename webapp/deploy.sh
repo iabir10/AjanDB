@@ -40,6 +40,7 @@
 # Optional: create webapp/.env (gitignored) with lines like
 #   ANTHROPIC_API_KEY=sk-ant-...
 #   OPENAI_API_KEY=sk-...
+#   XAI_API_KEY=...
 # to avoid re-exporting keys every run (local target). The browser
 # "API Keys" panel in the app itself works too and needs no server-side
 # setup at all.
@@ -277,7 +278,7 @@ deploy_local() {
     echo "     Password:  NONE - anyone with the link can see and delete"
     echo "                everything. Re-run without --no-password to add one."
   fi
-  if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then
+  if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${XAI_API_KEY:-}" ]; then
     echo "   Note: the server has an API key set (webapp/.env), so testers'"
     echo "   uploads are billed to it."
   fi
@@ -351,7 +352,7 @@ EOF
   fi
 
   echo "==> Running vercel deploy..."
-  echo "    Set ANTHROPIC_API_KEY/OPENAI_API_KEY as Vercel project env vars"
+  echo "    Set ANTHROPIC_API_KEY/OPENAI_API_KEY/XAI_API_KEY as Vercel project env vars"
   echo "    (dashboard or 'vercel env add') if you want vision-LLM uploads"
   echo "    or Data Generation to work without the browser API-key panel."
   vercel deploy "${vercel_args[@]}"

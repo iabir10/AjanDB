@@ -189,6 +189,29 @@ def test_compile_book_uses_openai_when_provider_selected(monkeypatch, tmp_path):
     assert "via GPT" in result["markdown"]
 
 
+def test_compile_book_uses_grok_through_the_responses_api_without_storing(monkeypatch, tmp_path):
+    conn = _tmp_conn(tmp_path)
+    _insert(conn, "parenting.md", "Tips on how to raise a child with patience.")
+    sent = {}
+
+    def fake_openai(api_key=None, base_url=None):
+        def create(**kwargs):
+            sent.update(kwargs, api_key=api_key, base_url=base_url)
+            return SimpleNamespace(output_text="# A Book About Raising a Child (via Grok)", status="completed",
+                                   output=[])
+        return SimpleNamespace(responses=SimpleNamespace(create=create))
+
+    monkeypatch.setattr(book_compiler.responses_api, "OpenAI", fake_openai)
+    result = book_compiler.compile_book("a book about how to raise a child", conn, provider="xai", api_key="xai-key")
+
+    assert "via Grok" in result["markdown"] and result["model"] == "grok-4.7"
+    assert (sent["api_key"], sent["base_url"]) == ("xai-key", "https://api.x.ai/v1")
+    assert sent["store"] is False and sent["model"] == "grok-4.7"
+    assert sent["instructions"]  # the mode's system prompt
+    [message] = sent["input"]  # one user message - the form xAI documents
+    assert message["role"] == "user" and "Tips on how to raise a child" in message["content"]
+
+
 def test_compile_book_rejects_unknown_mode(tmp_path):
     conn = _tmp_conn(tmp_path)
     _insert(conn, "parenting.md", "Tips on how to raise a child with patience.")

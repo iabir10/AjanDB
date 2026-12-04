@@ -1,8 +1,8 @@
 fastapi
 uvicorn[standard]
 python-multipart
-anthropic>=2.3  # qna.py uses structured output + server-side fallbacks
-openai
+anthropic>=2.8  # qna.py uses structured output + server-side fallbacks (tested with 2.8)
+openai>=3.49  # the Responses API calls for GPT/Grok - responses.parse(text_format=), store=False (tested with 3.49)
 python-docx
 pymupdf
 opencv-python-headless
