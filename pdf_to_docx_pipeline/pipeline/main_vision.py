@@ -21,7 +21,21 @@ import cv2
 import numpy as np
 import pymupdf as fitz
 
-from . import extract, assemble, vision_ocr
+from . import extract, assemble, text_lines, vision_ocr, word_boxes
+
+# Gap between an outline and the letters it frames, as a share of the page width.
+_OUTLINE_PAD = 0.005
+
+
+def _unsure_phrases(block: dict) -> list[str]:
+    """The pieces of a block's text the model said it isn't sure of, trimmed,
+    each once."""
+    phrases = []
+    for entry in block.get("unsure") if isinstance(block.get("unsure"), list) else []:
+        phrase = entry.strip() if isinstance(entry, str) else ""
+        if phrase and phrase not in phrases:
+            phrases.append(phrase)
+    return phrases
 
 
 def _crop_png(color_img: np.ndarray, bbox_px: tuple) -> bytes:
@@ -76,6 +90,8 @@ def build_doc_items_vision(pdf_path: str, provider: str = None, model: str = Non
             png_bytes = extract.render_page_for_ocr(pdf_path, block.page_number, dpi=dpi)
             color_img = cv2.imdecode(np.frombuffer(png_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
             page_h, page_w = color_img.shape[:2]
+            gray = cv2.cvtColor(color_img, cv2.COLOR_BGR2GRAY)
+            pad = max(2, int(_OUTLINE_PAD * page_w))
             # Where on the page each block sits, as fractions - lets the
             # review UI outline a doubtful block on the scan itself.
             box_of = lambda b: extract.normalized_box(b.get("bbox_px"), page_h, page_w)  # noqa: E731
@@ -83,13 +99,60 @@ def build_doc_items_vision(pdf_path: str, provider: str = None, model: str = Non
             model_blocks = vision_ocr.extract_page_with_vision(
                 png_bytes, model=model, provider=provider, api_key=api_key)
 
-            for b in model_blocks:
+            # Each block of text's own lines on the scan (see text_lines): the
+            # page's lines shared out between the blocks in reading order, by
+            # how much text each holds - the model's boxes are only rough, and
+            # can take in a neighbouring paragraph or sit a line off.
+            readable = [i for i, b in enumerate(model_blocks)
+                        if b["type"] in ("text", "handwriting") and b.get("text")]
+            not_text = [b.get("bbox_px") for b in model_blocks
+                        if b["type"] == "photo" or (b["type"] == "handwriting" and not b.get("text"))]
+            lines_of = dict(zip(readable, text_lines.lines_per_block(
+                gray, [model_blocks[i].get("bbox_px") for i in readable],
+                [len(model_blocks[i]["text"]) for i in readable], skip_px=not_text)))
+
+            # Exactly where each doubtful phrase is, letter by letter: Tesseract
+            # reads the block's lines here on the machine, and its reading is
+            # lined up with the model's (see word_boxes). A phrase it can't
+            # pin down (handwriting) is outlined by its whole line instead.
+            phrases_of = {i: _unsure_phrases(model_blocks[i]) for i in readable}
+            located = dict(zip(readable, word_boxes.locate(
+                gray, [(lines_of.get(i) or [], model_blocks[i]["text"], phrases_of[i]) for i in readable])))
+
+            def on_scan(i):
+                """{phrase: [box per line it runs over]} for block i's doubtful
+                phrases placed exactly, as page fractions. The sides already
+                sit in the gaps between letters, so only the top and bottom
+                are moved out clear of them."""
+                found = {}
+                for phrase, boxes in zip(phrases_of.get(i, []), located.get(i, [])):
+                    framed = [extract.normalized_box((b[0], max(0, b[1] - pad), b[2], min(page_h, b[3] + pad)),
+                                                     page_h, page_w) for b in boxes or []]
+                    if framed and all(framed):
+                        found[phrase] = framed
+                return found
+
+            def placed(i, b):
+                """(box, line_boxes) for a block of text: from its own lines,
+                framed just clear of the letters - a doubtful word can then be
+                outlined on its own line, not the whole paragraph. The model's
+                box when no line stands out."""
+                lines = lines_of.get(i) or []
+                if not lines:
+                    return box_of(b), []
+                frame = lambda boxes: extract.normalized_box(  # noqa: E731
+                    text_lines.union(boxes, pad, page_h, page_w), page_h, page_w)
+                return frame(lines), [frame([line]) for line in lines]
+
+            for i, b in enumerate(model_blocks):
                 if b["type"] == "text" and b.get("text"):
                     # `unsure`: the exact pieces of this text the model says
                     # it isn't certain of - see vision_ocr.PROMPT.
+                    box, line_boxes = placed(i, b)
                     doc_items.append({"kind": "text", "lang": b.get("language", "unknown"),
                                        "text": b["text"], "confidence": b.get("confidence"),
-                                       "box": box_of(b), "unsure": b.get("unsure")})
+                                       "box": box, "line_boxes": line_boxes, "unsure": b.get("unsure"),
+                                       "unsure_boxes": on_scan(i)})
                     stats["vision_text_blocks"] += 1
 
                 elif b["type"] == "photo":
@@ -106,11 +169,13 @@ def build_doc_items_vision(pdf_path: str, provider: str = None, model: str = Non
                             # both the image AND the transcription, clearly
                             # labelled as a draft, so a human can check it
                             # against the source without retyping from scratch
-                            doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box_of(b)})
+                            box, line_boxes = placed(i, b)
+                            doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box})
                             doc_items.append({"kind": "text", "lang": b.get("language", "unknown"),
                                                "text": f"(draft transcription) {b['text']}",
-                                               "confidence": b.get("confidence"), "box": box_of(b),
-                                               "unsure": b.get("unsure")})
+                                               "confidence": b.get("confidence"), "box": box,
+                                               "line_boxes": line_boxes, "unsure": b.get("unsure"),
+                                               "unsure_boxes": on_scan(i)})
                         else:
                             doc_items.append({"kind": "handwriting", "image_bytes": crop, "box": box_of(b)})
                         stats["handwritten_blocks"] += 1

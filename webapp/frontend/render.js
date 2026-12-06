@@ -198,11 +198,12 @@ function confidenceCounts(text, spans) {
   return counts;
 }
 
-// Where each weak span sits in `text` as [{start, end, level, box}], in
-// document order - the "next uncertain part" button walks this list and
-// the scan overlay draws `box` (page fractions, or null) for each. A span
-// that was edited away no longer matches and so drops out, same as the
-// highlights.
+// Where each weak span sits in `text` as [{start, end, level, box, boxes}],
+// in document order - the "next uncertain part" button walks this list and
+// the scan overlay outlines `boxes` (page fractions) for each: one box per
+// line a doubtful phrase runs over when it was placed letter by letter
+// (see pipeline/word_boxes.py), else just `box`, or none. A span that was
+// edited away no longer matches and so drops out, same as the highlights.
 function confidenceRanges(text, spans) {
   const ranges = [];
   for (const span of spans || []) {
@@ -210,11 +211,15 @@ function confidenceRanges(text, spans) {
     if (!level) continue;
     const needle = String(span.text);
     const box = Array.isArray(span.box) && span.box.length === 4 ? span.box.map(Number) : null;
+    const exact = Array.isArray(span.boxes)
+      ? span.boxes.filter((b) => Array.isArray(b) && b.length === 4).map((b) => b.map(Number))
+      : [];
+    const boxes = exact.length ? exact : box ? [box] : [];
     let from = 0;
     for (;;) {
       const at = text.indexOf(needle, from);
       if (at === -1) break;
-      ranges.push({ start: at, end: at + needle.length, level, box });
+      ranges.push({ start: at, end: at + needle.length, level, box, boxes });
       from = at + needle.length;
     }
   }
@@ -246,15 +251,19 @@ function renderConfidenceLayer(text, ranges, currentIndex = -1) {
 // their whole block's box, and a see-through fill per word stacked up until
 // a handwritten block was solid red - a tester couldn't read the slip
 // underneath. Each region keeps the indexes (into `parts`) of the parts it
-// covers, in reading order, and takes the colour of the worst of them.
+// covers, in reading order, and takes the colour of the worst of them. Its
+// `boxes` are the outlines it's drawn as: one per line a phrase placed letter
+// by letter runs over, else the one `box`.
 function scanRegions(parts) {
   const regions = new Map();
   (parts || []).forEach((part, index) => {
-    if (!Array.isArray(part.box) || part.box.length !== 4) return;
-    const key = part.box.map((v) => Number(v).toFixed(4)).join(",");
+    const boxes = Array.isArray(part.boxes) && part.boxes.length ? part.boxes
+      : Array.isArray(part.box) && part.box.length === 4 ? [part.box] : [];
+    if (!boxes.length) return;
+    const key = boxes.map((box) => box.map((v) => Number(v).toFixed(4)).join(",")).join(";");
     const region = regions.get(key);
     if (!region) {
-      regions.set(key, { box: part.box, level: part.level, indexes: [index] });
+      regions.set(key, { box: part.box, boxes, level: part.level, indexes: [index] });
       return;
     }
     region.indexes.push(index);

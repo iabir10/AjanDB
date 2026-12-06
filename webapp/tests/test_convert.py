@@ -497,3 +497,44 @@ def test_exports_drop_the_crops_and_labels_older_pages_carry():
         "A line that mentions (draft transcription) in passing")
     assert convert.without_review_clutter("Plain page") == "Plain page"
     assert convert.without_review_clutter("") == ""
+
+
+def test_a_doubtful_word_is_outlined_on_its_own_line_not_the_whole_paragraph():
+    """A book paragraph's box is most of the page: a word the model doubts is
+    outlined on the line(s) it falls on (found on the scan - see
+    pipeline/text_lines.py), placed by where it comes in the text."""
+    lines = [[0.1, 0.20, 0.9, 0.24], [0.1, 0.26, 0.9, 0.30], [0.1, 0.32, 0.9, 0.36], [0.1, 0.38, 0.5, 0.42]]
+    text = "alpha bravo charlie delta " + "echo foxtrot golf hotel " + "india juliet TV radio kilo " + "lima mike end"
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "en", "text": text, "confidence": 88, "box": [0.1, 0.2, 0.9, 0.42],
+         "line_boxes": lines, "unsure": ["foxtrot golf", "TV radio"]},
+        {"kind": "text", "lang": "en", "text": "No lines known", "confidence": 88, "box": [0.1, 0.5, 0.9, 0.6],
+         "unsure": ["lines"]},
+    ]
+    spans = {s["text"]: s["box"] for s in convert.items_to_chunks(items)[0]["confidence_spans"]}
+    assert spans["foxtrot golf"] == lines[1]
+    assert spans["TV radio"] == lines[2]
+    assert spans["lines"] == [0.1, 0.5, 0.9, 0.6]  # no lines found: the block's own box
+
+
+def test_a_doubtful_phrase_placed_letter_by_letter_keeps_an_outline_per_line():
+    """Where the pipeline placed a phrase exactly (pipeline/word_boxes.py),
+    its outline is just its words: one box per line it runs over, and the
+    box around those for whatever needs one. Anything malformed falls back
+    to the line it's on."""
+    lines = [[0.1, 0.20, 0.9, 0.24], [0.1, 0.26, 0.9, 0.30]]
+    text = "alpha bravo charlie delta echo foxtrot golf hotel"
+    ends, starts = [0.62, 0.195, 0.9, 0.245], [0.1, 0.255, 0.31, 0.305]
+    items = [
+        {"kind": "heading", "page": 0},
+        {"kind": "text", "lang": "en", "text": text, "confidence": 88, "box": [0.1, 0.2, 0.9, 0.3],
+         "line_boxes": lines, "unsure": ["delta echo foxtrot", "bravo", "hotel"],
+         "unsure_boxes": {"delta echo foxtrot": [ends, starts], "bravo": [[0.2, 0.2, 0.1, 0.24]],
+                          "hotel": "nonsense"}},
+    ]
+    spans = {s["text"]: s for s in convert.items_to_chunks(items)[0]["confidence_spans"]}
+    assert spans["delta echo foxtrot"]["boxes"] == [ends, starts]
+    assert spans["delta echo foxtrot"]["box"] == [0.1, 0.195, 0.9, 0.305]
+    assert "boxes" not in spans["bravo"] and spans["bravo"]["box"] == lines[0]  # back to front: the line
+    assert "boxes" not in spans["hotel"] and spans["hotel"]["box"] == lines[1]

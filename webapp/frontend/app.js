@@ -1094,19 +1094,22 @@ function layoutScanBoxes() {
   });
   // One outline per place on the scan, never a fill: the handwriting under
   // a doubtful part has to stay readable (see scanRegions in render.js).
+  // A phrase running on from one line to the next is outlined on each line,
+  // not with one box over both lines' full width.
   scanRegions(remainingParts()).forEach((region) => {
-    const [x0, y0, x1, y1] = region.box;
-    const el = document.createElement("div");
-    el.className = `scan-box scan-box-${region.level}`;
-    el.dataset.indexes = region.indexes.join(",");
-    el.title = region.indexes.length > 1
-      ? `${region.indexes.length} doubtful parts here - click to step through them`
-      : `${CONFIDENCE_LEVEL_LABEL[region.level]} - click to select its text`;
-    Object.assign(el.style, {
-      left: `${(x0 * 100).toFixed(2)}%`, top: `${(y0 * 100).toFixed(2)}%`,
-      width: `${((x1 - x0) * 100).toFixed(2)}%`, height: `${((y1 - y0) * 100).toFixed(2)}%`,
-    });
-    reviewScanBoxes.appendChild(el);
+    for (const [x0, y0, x1, y1] of region.boxes) {
+      const el = document.createElement("div");
+      el.className = `scan-box scan-box-${region.level}`;
+      el.dataset.indexes = region.indexes.join(",");
+      el.title = region.indexes.length > 1
+        ? `${region.indexes.length} doubtful parts here - click to step through them`
+        : `${CONFIDENCE_LEVEL_LABEL[region.level]} - click to select its text`;
+      Object.assign(el.style, {
+        left: `${(x0 * 100).toFixed(2)}%`, top: `${(y0 * 100).toFixed(2)}%`,
+        width: `${((x1 - x0) * 100).toFixed(2)}%`, height: `${((y1 - y0) * 100).toFixed(2)}%`,
+      });
+      reviewScanBoxes.appendChild(el);
+    }
   });
   markCurrentScanBox();
 }
@@ -1143,23 +1146,28 @@ function focusUncertainPart(ranges, index) {
   reviewMarkdown.focus();
   reviewMarkdown.setSelectionRange(part.start, part.end);
   scrollEditorTo(part.start);
-  const boxEl = Array.from(reviewScanBoxes.children).find((c) => scanBoxIndexes(c).includes(String(index)));
-  if (boxEl) {
+  // Every outline of the part: one per line, when it runs on to the next.
+  const boxEls = Array.from(reviewScanBoxes.children).filter((c) => scanBoxIndexes(c).includes(String(index)));
+  if (boxEls.length) {
     // Measured on screen rather than summed from offsets, so the centring
     // (zoomed out below 100%) and the letterboxing in whole-page mode are
     // both accounted for.
-    const boxRect = boxEl.getBoundingClientRect();
+    const rects = boxEls.map((el) => el.getBoundingClientRect());
+    const left = Math.min(...rects.map((r) => r.left)), right = Math.max(...rects.map((r) => r.right));
+    const top = Math.min(...rects.map((r) => r.top)), bottom = Math.max(...rects.map((r) => r.bottom));
     const viewRect = reviewImageViewport.getBoundingClientRect();
     reviewImageViewport.scrollTo({
-      left: reviewImageViewport.scrollLeft + (boxRect.left - viewRect.left) + boxRect.width / 2 -
+      left: reviewImageViewport.scrollLeft + (left - viewRect.left) + (right - left) / 2 -
         reviewImageViewport.clientWidth / 2,
-      top: reviewImageViewport.scrollTop + (boxRect.top - viewRect.top) + boxRect.height / 2 -
+      top: reviewImageViewport.scrollTop + (top - viewRect.top) + (bottom - top) / 2 -
         reviewImageViewport.clientHeight / 2,
       behavior: "smooth",
     });
-    boxEl.classList.remove("pulse");
-    void boxEl.offsetWidth;  // restart the animation if it was already running
-    boxEl.classList.add("pulse");
+    for (const boxEl of boxEls) {
+      boxEl.classList.remove("pulse");
+      void boxEl.offsetWidth;  // restart the animation if it was already running
+      boxEl.classList.add("pulse");
+    }
   }
   updatePartNavigator();
 }

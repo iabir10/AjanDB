@@ -44,6 +44,7 @@ if _PIPELINE_DIR not in sys.path:
 
 from pipeline import extract as pdf_extract  # noqa: E402
 from pipeline import ocr as pdf_ocr  # noqa: E402
+from pipeline import text_lines  # noqa: E402
 from pipeline.main import build_doc_items  # noqa: E402
 from pipeline.main_vision import build_doc_items_vision  # noqa: E402
 
@@ -140,6 +141,39 @@ def _unsure_phrases(value, text: str) -> list[str]:
         if phrase and phrase in text and phrase not in phrases:
             phrases.append(phrase)
     return phrases
+
+
+def _phrase_box(text: str, phrase: str, line_boxes, block_box):
+    """Where on the scan a doubtful `phrase` of a block's `text` sits: the
+    box around the line(s) it falls on (see pipeline/text_lines.py), placed
+    by where the phrase comes in the text - not the whole paragraph, which
+    on a book page is most of the page. The block's box when its lines
+    aren't known."""
+    boxes = [b for b in (line_boxes or []) if b and len(b) == 4]
+    start = text.find(phrase)
+    if not boxes or start < 0 or not text:
+        return block_box
+    covering = text_lines.line_for_span(boxes, start / len(text), (start + len(phrase)) / len(text))
+    return [min(b[0] for b in covering), min(b[1] for b in covering),
+            max(b[2] for b in covering), max(b[3] for b in covering)]
+
+
+def _exact_boxes(value) -> list[list[float]]:
+    """The boxes a doubtful phrase was placed at, letter by letter (see
+    pipeline/word_boxes.py): page fractions, one per line it runs over. []
+    for anything else, which leaves the phrase to _phrase_box."""
+    boxes = []
+    for box in value if isinstance(value, list) else []:
+        if not (isinstance(box, (list, tuple)) and len(box) == 4):
+            return []
+        try:
+            box = [float(v) for v in box]
+        except (TypeError, ValueError):
+            return []
+        if not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1):
+            return []
+        boxes.append(box)
+    return boxes
 
 
 def _as_confidence(value) -> float | None:
@@ -300,12 +334,22 @@ def items_to_chunks(doc_items: list[dict]) -> list[dict]:
                         # own score says.
                         state["has_unsure"] = True
                         cap = confidence if confidence is not None else 100.0
+                        located = item.get("unsure_boxes") if isinstance(item.get("unsure_boxes"), dict) else {}
                         for phrase in unsure:
                             if not guessed:
                                 state["flagged_snippets"].append(phrase)
-                            state["confidence_spans"].append(
-                                {"text": phrase, "confidence": min(cap, UNSURE_CONFIDENCE),
-                                 "kind": "unsure", "box": item.get("box")})
+                            span = {"text": phrase, "confidence": min(cap, UNSURE_CONFIDENCE), "kind": "unsure"}
+                            # Placed letter by letter on the scan (pipeline/
+                            # word_boxes.py): one outline per line the phrase
+                            # runs over. Else the line(s) it falls on.
+                            boxes = _exact_boxes(located.get(phrase))
+                            if boxes:
+                                span["box"] = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                               max(b[2] for b in boxes), max(b[3] for b in boxes)]
+                                span["boxes"] = boxes
+                            else:
+                                span["box"] = _phrase_box(text, phrase, item.get("line_boxes"), item.get("box"))
+                            state["confidence_spans"].append(span)
                     elif item.get("handwritten"):
                         # A handwriting reading with no doubtful words is still
                         # one part for the reviewer to compare with the scan

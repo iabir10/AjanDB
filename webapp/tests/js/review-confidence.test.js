@@ -107,6 +107,32 @@ test("stepping to a part scrolls the scan to its outline; clicking an outline se
   assert.equal(editor.selectionEnd, PAGE.markdown.indexOf("so-so line") + "so-so line".length);
 });
 
+test("a doubtful phrase running on to the next line is outlined on each line, and both pulse", async () => {
+  // Placed letter by letter on the scan (pipeline/word_boxes.py): the end of
+  // one line and the start of the next - one box over both lines' full
+  // width sent the reviewer hunting.
+  const ends = [0.6, 0.30, 0.9, 0.33], starts = [0.1, 0.34, 0.3, 0.37];
+  const page = {
+    ...PAGE, markdown: "first line ends with a smudged word that runs on here",
+    confidence_spans: [{ text: "smudged word that runs on", confidence: 50, kind: "unsure",
+      box: [0.1, 0.30, 0.9, 0.37], boxes: [ends, starts] }],
+  };
+  const app = await setup();
+  sizeScan(app);
+  app.eval("reviewTotalPages = 1");
+  app.eval(`showReviewPage(${JSON.stringify(page)})`);
+  app.eval("layoutScanBoxes()");
+  const outlines = app.$("review-scan-boxes").children;
+  assert.deepEqual(outlines.map((b) => [b.style.left, b.style.top, b.style.width, b.style.height, b.dataset.indexes]), [
+    ["60.00%", "30.00%", "30.00%", "3.00%", "0"],
+    ["10.00%", "34.00%", "20.00%", "3.00%", "0"],
+  ]);
+  Object.assign(app.$("review-image-viewport"), { clientWidth: 400, clientHeight: 300 });
+  await app.$("review-next-uncertain-btn").fire("click");
+  assert.ok(outlines.every((b) => b.classList.contains("pulse") && b.classList.contains("is-current")),
+    "the part's outlines on both lines light up together");
+});
+
 test("an outline disappears when its text is edited away", async () => {
   const app = await setup();
   sizeScan(app);

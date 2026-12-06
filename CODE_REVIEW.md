@@ -143,7 +143,48 @@ Asked afterwards: can someone resuming another person's unfinished review spend 
 - **Tests:** `test_a_review_carried_on_by_someone_else_never_uses_the_first_persons_key` and the QnA retry test pin this down.
 - **Taking over an open review:** resuming a review that's open right now closes it there, and its unsaved edits would be lost. Resume now asks first, since that could be someone else at work.
 
-Suites after these fixes: **422 passed** (webapp; one of these runs all 109 Node frontend tests) and **71 passed** (pipeline).
+Tester report, 4 December: on a scanned book page read by GPT-6.2 Sol, a doubtful word's outline framed most of the page, its edges cutting through the letters.
+
+**Cause.** A vision model gives one approximate box per paragraph, and every doubtful word carried that box. On handwritten slips the blocks were small, so it went unnoticed.
+
+**Fix**, in `pipeline/text_lines.py`. It is local image work: no model call, nothing billed.
+- **Finding lines:**
+  - The page's text is cut into stretches at clear blank bands, such as between two slips.
+  - In each stretch, lines are found from the ink profile, smoothed at the text's own line spacing. That spacing comes from how the profile repeats, capped by the letters' size.
+  - This means vowel and tone marks blend into their line, touching handwritten lines still split at the dip between them, and a short one-word line makes its own peak.
+  - A line far taller than the rest is split again at its own scale.
+- **Telling ink from paper:** the ink level is set from the darkest ink in view. Pale pencil is read, while the back page showing through thin book paper is ignored.
+  - Solid dark areas (scanner borders, black bars) are removed first.
+  - A narrow or hairline item set apart above or below a line (a page number, the scan's edge) is trimmed off it.
+  - A line's width spans wide justified word gaps but leaves out stray specks.
+- **Sharing lines between blocks (`lines_per_block`):** a model's paragraph boxes are only rough. GPT-6.2 Sol's box for the second paragraph started at the top of the page; others sit a line off. So the page's lines are shared out between the blocks in reading order, by how much text each holds, with nearness to a block's box only breaking ties. Text in columns falls back to sharing only the lines two boxes both claim.
+- **Using it:** `main_vision` frames each text block just outside its lines and keeps `line_boxes`. `convert._phrase_box` outlines a doubtful word on the line(s) it falls on, placed by where it comes in the text; near a line break, both lines.
+- **Checked:**
+  - **The book page (13 lines):** 8 kinds of wrong model box, the real GPT case included, put "ทีวี วิทยุ" on its two lines every time.
+  - **The tester's slip:** every block is on its own line.
+  - **The 58-slip file:** 15 pages drawn and checked by eye, covering pen, pale pencil, a dark scan and dense writing.
+- **Known limit:** very dense, sloping handwriting (slip page 12) can still merge two lines into one outline.
+- **Bug found by the new test:** `line_for_span` floored widths at 1, which equalised page-fraction widths. It's now a tiny floor.
+
+Suites after these fixes: **423 passed** (webapp; one of these runs all 109 Node frontend tests) and **82 passed** (pipeline).
+
+Follow-up, same day: on the smudged test page the outlines were on the right lines, but each one was the whole line's width. "[อ่านไม่ออก]ความรู้สึก", at the end of one line, was also outlined together with the next line, because placing a phrase by where it comes in the text can't tell which side of a line break it falls near the end. The tester expected the outline to match the highlighted text exactly.
+
+**Fix:** a new `pipeline/word_boxes.py` places each doubtful phrase letter by letter. It's local work: Tesseract on the machine, no model call, nothing billed, about 0.5 s for that page.
+- **Reading:** Tesseract reads each line of a block that has doubtful phrases, plus the line either side, since the line sharing can be a line off. The crop is in black and white: on the grey of the back page showing through, Tesseract read one clean line as nonsense. Its reading is used only for where each letter sits.
+- **Lining up:** the model's text is lined up with that reading (difflib). Spaces are ignored, "ำ" and "แ" are spelt as Tesseract spells them, Thai digits count as 0–9, and a "[อ่านไม่ออก]" placeholder matches nothing. Runs of under 3 agreeing letters, and short runs at either end that the reading had to jump to, are dropped as chance matches.
+- **Placing:** a phrase runs from its first letter to its last. A part Tesseract couldn't read, such as a smudge, lies between the agreed letters on either side. At a line's end or start it reaches the block's own text edge, since a pale smudge there isn't ink to the line finder. A phrase that runs over a line break gets one box per line.
+- **Edges:** each side is moved to the middle of the nearest blank gap between letters, measured on the scan in the band the letters' bodies share, because Thai marks above and below hang over the gaps. Tesseract's letter boxes are a few pixels out, and it gave a "j" no width at all.
+- **Falling back:** when under half the model's letters agree, as with handwriting Tesseract can't read, nothing is placed and the whole-line outline stays. The same happens when a phrase would cover more lines than its length could fill, or Tesseract is missing.
+- **Using it:** `main_vision` keeps `unsure_boxes` per text item. Its sides already sit in the gaps, so only the top and bottom are padded. `convert` gives each doubtful span `boxes`, one per line, with `box` as the box around them. On the review screen, `confidenceRanges` and `scanRegions` carry `boxes`, `layoutScanBoxes` draws an outline per line, and *Next part* scrolls to and pulses all of a part's outlines.
+- **Checked:**
+  - **The smudged page, in the real review screen:** all four doubtful phrases are outlined on just their words. That includes "เป็นผู้มี[smudge]" at a line's end with "การเป็นผู้มีปัญญา" on the next line, and the smudge on "ทีวี / วิทยุ" split across a line break. GPT's whole-page box for paragraph 2 gives the same result.
+  - **Line sharing a line off:** with a line wrongly given to either paragraph, the boxes moved by at most 8 px at a line end.
+  - **The tester's handwritten slip:** this correctly falls back to whole lines.
+- **Tests:** `tests/test_word_boxes.py` (8 tests) covers a phrase in a line, a phrase over a line break, a smudge, a reading that doesn't match, no Tesseract, the letter spelling and the chance-match filter. It adds a `main_vision` test on the sample PDF's scanned page, a `convert` test, and 3 frontend tests.
+- **Limit:** handwriting still gets whole-line outlines.
+
+Suites now: **424 passed** (webapp, including 112 Node frontend tests) and **91 passed** (pipeline).
 
 ## Findings, ordered by priority
 

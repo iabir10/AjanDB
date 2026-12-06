@@ -72,12 +72,24 @@ test("confidenceRanges lists weak spans in document order, every occurrence, wit
     { text: "EA", confidence: 10 },
   ]);
   assert.deepEqual(ranges, [
-    { start: 4, end: 8, level: "low", box: null },
-    { start: 13, end: 16, level: "mid", box: [0.1, 0.2, 0.3, 0.25] },
-    { start: 21, end: 25, level: "low", box: null },
+    { start: 4, end: 8, level: "low", box: null, boxes: [] },
+    { start: 13, end: 16, level: "mid", box: [0.1, 0.2, 0.3, 0.25], boxes: [[0.1, 0.2, 0.3, 0.25]] },
+    { start: 21, end: 25, level: "low", box: null, boxes: [] },
   ]);
   assert.deepEqual(confidenceRanges("edited away", [{ text: "WEAK", confidence: 20 }]), []);
   assert.equal(confidenceRanges("x", [{ text: "x", confidence: 1, box: [0.1, 0.2] }])[0].box, null);  // malformed
+});
+
+test("confidenceRanges keeps a phrase's own outline on each line it runs over", () => {
+  // Placed letter by letter on the scan: the end of one line and the start
+  // of the next, not one box over both lines' full width.
+  const ends = [0.6, 0.30, 0.9, 0.33], starts = [0.1, 0.34, 0.3, 0.37];
+  const span = { text: "WEAK", confidence: 20, box: [0.1, 0.30, 0.9, 0.37], boxes: [ends, starts] };
+  assert.deepEqual(confidenceRanges("a WEAK", [span])[0].boxes, [ends, starts]);
+  const odd = { ...span, boxes: [ends, [0.1, 0.2], "x"] };  // the malformed ones dropped
+  assert.deepEqual(confidenceRanges("a WEAK", [odd])[0].boxes, [ends]);
+  assert.deepEqual(confidenceRanges("a WEAK", [{ ...span, boxes: [] }])[0].boxes, [[0.1, 0.30, 0.9, 0.37]],
+    "no exact place: the one box");
 });
 
 test("confidenceRanges keeps the worse level when the same text is listed twice", () => {
@@ -292,11 +304,21 @@ test("scanRegions draws one outline per place, in the colour of its worst part",
     { start: 40, end: 45, level: "low", box: null },  // no place on the page: no outline
   ];
   assert.deepEqual(scanRegions(parts), [
-    { box: block, level: "unread", indexes: [0, 1, 3] },
-    { box: [0.1, 0.5, 0.9, 0.6], level: "mid", indexes: [2] },
+    { box: block, boxes: [block], level: "unread", indexes: [0, 1, 3] },
+    { box: [0.1, 0.5, 0.9, 0.6], boxes: [[0.1, 0.5, 0.9, 0.6]], level: "mid", indexes: [2] },
   ]);
   assert.equal(scanRegions([{ level: "mid", box: block }, { level: "low", box: block }])[0].level, "low",
     "a worse part later in the block still sets the colour");
   assert.deepEqual(scanRegions([]), []);
   assert.deepEqual(scanRegions(null), []);
+});
+
+test("scanRegions keeps each line's outline of a phrase that runs on to the next line", () => {
+  const ends = [0.6, 0.30, 0.9, 0.33], starts = [0.1, 0.34, 0.3, 0.37];
+  const union = [0.1, 0.30, 0.9, 0.37];
+  const regions = scanRegions([
+    { start: 0, end: 5, level: "low", box: union, boxes: [ends, starts] },
+    { start: 9, end: 14, level: "mid", box: union, boxes: [ends] },  // same union, another place
+  ]);
+  assert.deepEqual(regions.map((r) => [r.boxes, r.indexes]), [[[ends, starts], [0]], [[ends], [1]]]);
 });
