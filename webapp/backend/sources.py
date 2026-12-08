@@ -106,7 +106,7 @@ def save_draft(source_filename: str, total_pages: int, draft: dict) -> bool:
 def list_resumable(known_books: list[tuple[str, int]] = ()) -> list[dict]:
     """Every review that can be carried on, most recently touched first:
     {source_filename, total_pages, next_page, engine, provider, model,
-    has_draft, updated_at}. Settings written before they recorded their
+    has_draft, updated_at, user_id}. Settings written before they recorded their
     book are matched against `known_books` ((source_filename, total_pages)
     pairs in the library); one that matches nothing can't be named, so it's
     left out."""
@@ -134,6 +134,7 @@ def list_resumable(known_books: list[tuple[str, int]] = ()) -> list[dict]:
             "engine": settings.get("engine"), "provider": settings.get("provider"),
             "model": settings.get("model"),
             "has_draft": bool(settings.get("draft")), "updated_at": updated_at,
+            "user_id": settings.get("user_id"),  # who worked on it last (accounts), or None
         })
     return sorted(found, key=lambda e: e["updated_at"], reverse=True)
 

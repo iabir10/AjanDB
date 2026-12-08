@@ -90,6 +90,47 @@
         </div>
       </div>
     </details>
+
+    <!-- Accounts (see backend/accounts.py): who's signed in, with changing
+         their password, Manage users for admins, and Sign out - or, before
+         accounts are set up, the way to set them up. Filled by app.js from
+         what the server puts on <body>. -->
+    <a id="setup-accounts-link" class="header-link hidden" href="/setup">Set up accounts</a>
+    <!-- Notifications (see backend/notifications.py): a book sent to you to
+         check, yours approved or sent back... The app sends no email, so this
+         is where people hear of it; app.js asks for the list every minute. -->
+    <details id="notifications-menu" class="keys-menu notifications-menu hidden">
+      <summary id="notifications-summary" aria-label="Notifications">
+        <svg class="bell-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2a4.6 4.6 0 0 0-4.6 4.6v2.7L3.9 13.6h12.2l-1.5-3.1V7.8A4.6 4.6 0 0 0 10 3.2z"/><path d="M8.2 15.6a1.9 1.9 0 0 0 3.6 0"/></svg>
+        <span id="notifications-count" class="notifications-count hidden"></span>
+      </summary>
+      <div class="keys-popover notifications-popover">
+        <div class="notifications-head">
+          <p class="keys-title">Notifications</p>
+          <button id="notifications-read-all-btn" type="button" class="ghost btn-sm">Mark all read</button>
+        </div>
+        <ul id="notifications-list" class="notifications-list"></ul>
+        <p id="notifications-empty" class="hint small notifications-empty">Nothing yet. You'll see here when a book is
+          sent to you to check, or when yours has been checked.</p>
+        <button id="desktop-alerts-btn" type="button" class="ghost btn-sm desktop-alerts-btn hidden"></button>
+      </div>
+    </details>
+    <details id="user-menu" class="keys-menu user-menu hidden">
+      <summary>
+        <span id="user-initial" class="user-initial" aria-hidden="true"></span>
+        <span id="user-menu-name" class="user-menu-name"></span>
+      </summary>
+      <div class="keys-popover user-popover">
+        <p id="user-menu-fullname" class="keys-title"></p>
+        <p id="user-menu-email" class="hint small user-menu-email"></p>
+        <p class="user-menu-role"><span id="user-menu-role" class="badge"></span></p>
+        <div class="user-menu-items">
+          <button id="manage-users-btn" type="button" class="hidden">Manage users…</button>
+          <button id="change-password-btn" type="button">Change password…</button>
+          <button id="sign-out-btn" type="button">Sign out</button>
+        </div>
+      </div>
+    </details>
   </div>
 </header>
 
@@ -892,10 +933,16 @@
     <div id="second-review-fields" class="second-review-fields">
       <p class="hint small">Someone else checks every page against its scan before the book is final. Until
         they approve it, it can't be marked ready for publish or exported as the final Word file.</p>
-      <label for="second-review-email">Second reviewer's email</label>
-      <input type="email" id="second-review-email" autocomplete="email" placeholder="name@example.com" required>
-      <label for="second-review-from">Your name or email <span class="hint small">- so they know who it's from</span></label>
-      <input type="text" id="second-review-from" autocomplete="name">
+      <!-- With accounts: one of the editors. Before: anyone, by email. -->
+      <label for="second-review-to" class="accounts-only">Second reviewer</label>
+      <select id="second-review-to" class="accounts-only"></select>
+      <p id="second-review-no-editors" class="hint small hidden">There's no other editor yet - an admin can add one
+        under Manage users (your name, top right).</p>
+      <label for="second-review-email" class="no-accounts-only">Second reviewer's email</label>
+      <input type="email" id="second-review-email" class="no-accounts-only" autocomplete="email"
+             placeholder="name@example.com" required>
+      <label for="second-review-from" class="no-accounts-only">Your name or email <span class="hint small">- so they know who it's from</span></label>
+      <input type="text" id="second-review-from" class="no-accounts-only" autocomplete="name">
       <label for="second-review-note">Note for them <span class="hint small">- optional</span></label>
       <textarea id="second-review-note" rows="3" spellcheck="false"
                 placeholder="e.g. Please look closely at pages 3 and 7"></textarea>
@@ -923,8 +970,8 @@
     <p id="check-finish-title" class="type-dialog-title">Finish the second review</p>
     <p id="check-finish-summary" class="second-review-book"></p>
     <div class="second-review-fields">
-      <label for="check-finish-by">Your name or email</label>
-      <input type="text" id="check-finish-by" autocomplete="email">
+      <label for="check-finish-by" class="no-accounts-only">Your name or email</label>
+      <input type="text" id="check-finish-by" class="no-accounts-only" autocomplete="email">
       <label for="check-finish-note">Note for <span id="check-finish-to">the first reviewer</span>
         <span class="hint small">- optional</span></label>
       <textarea id="check-finish-note" rows="3" spellcheck="false"></textarea>
@@ -936,6 +983,69 @@
       <button id="check-send-back-btn" class="ghost" type="button"
               title="Give it back to the first reviewer to fix the pages you commented on">Send back with comments</button>
       <button id="check-approve-btn" type="button">Approve</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Accounts: an admin's list of everyone (see backend/accounts.py and the
+     "Accounts" part of app.js). Roles are changed in place; a new account or a
+     reset shows its one-time password here, once. -->
+<dialog id="users-dialog" class="type-dialog users-dialog" aria-labelledby="users-title">
+  <div class="type-dialog-body">
+    <p id="users-title" class="type-dialog-title">Manage users</p>
+    <p class="hint small">Editors can do everything. Viewers search, read and export the library and use
+      Data Generation with their own API key, but can't change anything. Admins also manage this list.</p>
+    <ul id="users-list" class="users-list"></ul>
+    <div class="add-user">
+      <p class="section-label">Add someone</p>
+      <div class="add-user-fields">
+        <label for="add-user-name">Name</label>
+        <input type="text" id="add-user-name" autocomplete="off">
+        <label for="add-user-email">Email</label>
+        <input type="email" id="add-user-email" autocomplete="off">
+        <label for="add-user-role">Role</label>
+        <select id="add-user-role">
+          <option value="editor">Editor</option>
+          <option value="viewer" selected>Viewer</option>
+        </select>
+        <label class="checkbox-label add-user-admin"><input type="checkbox" id="add-user-admin"> Admin - can manage users</label>
+      </div>
+      <button id="add-user-btn" type="button">Add</button>
+    </div>
+    <div id="one-time-password" class="one-time-password hidden" role="status">
+      <p id="one-time-password-text"></p>
+      <div class="one-time-row">
+        <label for="one-time-password-value" class="sr-only">One-time password</label>
+        <input type="text" id="one-time-password-value" readonly>
+        <button id="one-time-password-copy" type="button" class="ghost">Copy</button>
+      </div>
+      <p class="hint small">Shown only now - pass it on by chat or phone, not with the email address. They sign in
+        with it once, then choose their own.</p>
+    </div>
+    <p id="users-error" class="field-error hidden" role="alert"></p>
+    <div class="type-dialog-actions">
+      <span class="spacer"></span>
+      <button id="users-close-btn" type="button" class="ghost">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="password-dialog" class="type-dialog second-review-dialog" aria-labelledby="password-title">
+  <div class="type-dialog-body">
+    <p id="password-title" class="type-dialog-title">Change your password</p>
+    <div class="second-review-fields">
+      <label for="current-password">Current password</label>
+      <input type="password" id="current-password" autocomplete="current-password">
+      <label for="new-password">New password <span class="hint small">- at least 8 characters</span></label>
+      <input type="password" id="new-password" autocomplete="new-password">
+      <label for="new-password2">Type it again</label>
+      <input type="password" id="new-password2" autocomplete="new-password">
+    </div>
+    <p id="password-error" class="field-error hidden" role="alert"></p>
+    <div class="type-dialog-actions">
+      <button id="password-cancel-btn" class="ghost" type="button">Cancel</button>
+      <span class="spacer"></span>
+      <button id="password-save-btn" type="button">Change password</button>
     </div>
   </div>
 </dialog>

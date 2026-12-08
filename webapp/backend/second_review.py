@@ -16,10 +16,12 @@ after it was checked - reviewer 1 fixing it, or any other edit - counts as
 not checked again, so a new round asks for exactly the pages that changed,
 and an approval always covers the text as it is.
 
-There are no user accounts - everyone signs in with the one site password -
-so the emails and names here are what people typed, not proof of who they
-are. The app doesn't send email either: the frontend opens the sender's own
-email app with a link to the check (`token`), or copies the link.
+With user accounts (accounts.py) the sender is whoever is signed in, the
+second reviewer is picked from the editors, and only they - or an admin -
+can check and decide; only the sender or an admin can cancel. Before
+accounts, the emails and names here are what people typed. The app doesn't
+send email either way: the frontend opens the sender's own email app with a
+link to the check (`token`), or copies the link.
 
 A request is a row in second_reviews, keyed to its book by
 (source_filename, total_pages) like every book table, with the second
@@ -37,7 +39,7 @@ import re
 import secrets
 from datetime import datetime, timezone
 
-from . import convert, db, originals
+from . import accounts, convert, db, notifications, originals
 
 OPEN = ("waiting", "sent_back")
 MAX_NAME = 200
@@ -129,6 +131,8 @@ def summary(conn, review: dict) -> dict:
     states = _page_states(conn, review["id"])
     pages = db.get_book_pages(conn, review["source_filename"], review["total_pages"])
     page_states = [_state(states, p) for p in pages]
+    reviewer = accounts.get_user(conn, review["reviewer_user"]) if review.get("reviewer_user") else None
+    requester = accounts.get_user(conn, review["requested_by_user"]) if review.get("requested_by_user") else None
     return {
         "token": review["token"],
         "source_filename": review["source_filename"],
@@ -149,6 +153,12 @@ def summary(conn, review: dict) -> dict:
         "pages_checked": sum(1 for s in page_states if s["checked"]),
         "pages_stored": len(pages),
         "comments": sum(1 for s in states.values() if s["comment"]),
+        # The second reviewer's account name (None before accounts), and
+        # what whoever is asking may do with it.
+        "reviewer_name": reviewer["name"] if reviewer else None,
+        "requested_by_email": requester["email"] if requester else None,  # for the news back
+        "can_check": _check_refusal(review) is None,
+        "can_cancel": _cancel_refusal(review) is None,
     }
 
 
@@ -164,6 +174,33 @@ def _closed(review: dict) -> ReviewError:
     return ReviewError(message, 409)
 
 
+def _check_refusal(review: dict) -> ReviewError | None:
+    """Why the person asking may not check or decide this request, or None:
+    with accounts it's the second reviewer's (or an admin's) to do."""
+    actor = accounts.current_user()
+    if not actor or actor["is_admin"]:
+        return None
+    if review.get("reviewer_user"):
+        if review["reviewer_user"] == actor["id"]:
+            return None
+    elif review["reviewer_email"].lower() == actor["email"]:  # sent before accounts
+        return None
+    return ReviewError(f"This second review is for {review['reviewer_email']} - only they or an admin "
+                       "can check it.", 403)
+
+
+def _cancel_refusal(review: dict) -> ReviewError | None:
+    """Why the person asking may not cancel this request, or None: with
+    accounts it's the sender's (or an admin's) to cancel."""
+    actor = accounts.current_user()
+    if not actor or actor["is_admin"] or not review.get("requested_by_user"):
+        return None
+    if review["requested_by_user"] == actor["id"]:
+        return None
+    return ReviewError(f"Only {review['requested_by'] or 'whoever sent it'} or an admin can cancel this "
+                       "second review.", 403)
+
+
 def blocker(conn, source_filename: str, total_pages: int) -> str | None:
     """Why the book can't be published yet because of its second review,
     or None - main.py's ready-for-publish and final Word export both ask."""
@@ -175,16 +212,33 @@ def blocker(conn, source_filename: str, total_pages: int) -> str | None:
     return None
 
 
-def request(conn, source_filename: str, total_pages: int, reviewer_email: str,
-            requested_by: str = "", note: str = "") -> dict:
+def request(conn, source_filename: str, total_pages: int, reviewer_email: str = "",
+            requested_by: str = "", note: str = "", reviewer_user_id: int = None) -> dict:
     """Sends a book to a second reviewer - or, when it was sent back, sends
     it again (the same request, a new round). Unmarks it ready for publish:
-    it isn't final until the second reviewer approves it."""
-    email = str(reviewer_email or "").strip()
-    if not _EMAIL_RE.match(email) or len(email) > MAX_NAME:
-        raise ReviewError("That doesn't look like an email address.", 400)
-    requested_by = _text(requested_by, MAX_NAME, "name")
+    it isn't final until the second reviewer approves it.
+
+    With accounts, the second reviewer is an editor's account
+    (`reviewer_user_id`, or the account `reviewer_email` belongs to) other
+    than the sender's, and the sender is whoever is signed in; before
+    accounts, both are as typed."""
+    actor = accounts.current_user()
     note = _text(note, MAX_NOTE, "note")
+    if actor:
+        reviewer = (accounts.get_user(conn, reviewer_user_id) if reviewer_user_id
+                    else accounts.find_by_email(conn, reviewer_email))
+        if not reviewer or reviewer["disabled"] or reviewer["role"] != "editor":
+            raise ReviewError("Pick one of the editors to send it to.", 400)
+        if reviewer["id"] == actor["id"]:
+            raise ReviewError("Pick someone else - a second review is another pair of eyes.", 400)
+        email, requested_by = reviewer["email"], actor["name"]
+        reviewer_id, requester_id = reviewer["id"], actor["id"]
+    else:
+        email = str(reviewer_email or "").strip()
+        if not _EMAIL_RE.match(email) or len(email) > MAX_NAME:
+            raise ReviewError("That doesn't look like an email address.", 400)
+        requested_by = _text(requested_by, MAX_NAME, "name")
+        reviewer_id = requester_id = None
 
     with db.write_lock(conn):
         if not db.get_book_pages(conn, source_filename, total_pages):
@@ -203,17 +257,28 @@ def request(conn, source_filename: str, total_pages: int, reviewer_email: str,
             conn.execute(
                 """UPDATE second_reviews SET status = 'waiting', round = round + 1, reviewer_email = ?,
                        requested_by = ?, note = ?, sent_at = ?, updated_at = ?, decided_by = '',
-                       decision_note = '', decided_at = NULL
-                   WHERE id = ?""", (email, requested_by, note, now, now, current["id"]))
+                       decision_note = '', decided_at = NULL, reviewer_user = ?, requested_by_user = ?,
+                       decided_by_user = NULL
+                   WHERE id = ?""", (email, requested_by, note, now, now, reviewer_id, requester_id,
+                                     current["id"]))
             review_id = current["id"]
         else:
             review_id = conn.execute(
                 """INSERT INTO second_reviews (source_filename, total_pages, token, reviewer_email,
-                       requested_by, note, status, round, created_at, sent_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 'waiting', 1, ?, ?, ?)""",
+                       requested_by, note, status, round, created_at, sent_at, updated_at,
+                       reviewer_user, requested_by_user)
+                   VALUES (?, ?, ?, ?, ?, ?, 'waiting', 1, ?, ?, ?, ?, ?)""",
                 (source_filename, total_pages, secrets.token_urlsafe(16), email, requested_by, note,
-                 now, now, now)).lastrowid
+                 now, now, now, reviewer_id, requester_id)).lastrowid
         db.set_ready_for_publish(conn, source_filename, total_pages, False, commit=False)
+        if actor:
+            again = bool(current and current["status"] == "sent_back")
+            token = conn.execute("SELECT token FROM second_reviews WHERE id = ?", (review_id,)).fetchone()[0]
+            notifications.notify(
+                conn, reviewer_id, "second_review_request",
+                (f"{actor['name']} sent {source_filename} back to you after fixing it" if again
+                 else f"{actor['name']} sent you {source_filename} for a second review") + notifications.quote(note),
+                actor_id=actor["id"], book=(source_filename, total_pages), token=token)
     return summary(conn, dict(conn.execute("SELECT * FROM second_reviews WHERE id = ?",
                                            (review_id,)).fetchone()))
 
@@ -289,6 +354,9 @@ def check_page(conn, token: str, page_number: int, markdown: str = None, base_ma
         review = _by_token(conn, token)
         if review["status"] != "waiting":
             raise _closed(review)
+        refused = _check_refusal(review)
+        if refused:
+            raise refused
         stored = _stored_page(conn, review, page_number)
         stale = base_markdown is not None and not db.same_text(base_markdown, stored["markdown"])
         text = stored["markdown"]
@@ -300,7 +368,8 @@ def check_page(conn, token: str, page_number: int, markdown: str = None, base_ma
             raise _conflict(page_number)
         needs_review = False if checked else bool(stored["needs_review"])
         if text != stored["markdown"] or needs_review != bool(stored["needs_review"]):
-            db.update_document(conn, stored["id"], text, needs_review, commit=False)
+            db.update_document(conn, stored["id"], text, needs_review, commit=False,
+                               edited=text != stored["markdown"], edited_by=accounts.current_user_id())
 
         now = _now()
         conn.execute("INSERT OR IGNORE INTO second_review_pages (review_id, page_number, updated_at) "
@@ -312,10 +381,11 @@ def check_page(conn, token: str, page_number: int, markdown: str = None, base_ma
             ticked, ticked_hash = (1, _text_hash(text)) if held else (state["checked"], state["checked_hash"])
         else:
             ticked, ticked_hash = (1, _text_hash(text)) if checked else (0, "")
+        checked_by = accounts.current_user_id() if checked else (None if checked is False else state["checked_by"])
         conn.execute(
-            "UPDATE second_review_pages SET checked = ?, checked_hash = ?, comment = ?, updated_at = ? "
-            "WHERE review_id = ? AND page_number = ?",
-            (ticked, ticked_hash, state["comment"] if comment is None else comment, now,
+            "UPDATE second_review_pages SET checked = ?, checked_hash = ?, comment = ?, updated_at = ?, "
+            "checked_by = ? WHERE review_id = ? AND page_number = ?",
+            (ticked, ticked_hash, state["comment"] if comment is None else comment, now, checked_by,
              review["id"], page_number))
         conn.execute("UPDATE second_reviews SET updated_at = ? WHERE id = ?", (now, review["id"]))
     return page(conn, token, page_number)
@@ -327,12 +397,16 @@ def decide(conn, token: str, decision: str, decided_by: str = "", note: str = ""
     knows what to fix, and flags each commented page "needs review"."""
     if decision not in ("approved", "sent_back"):
         raise ReviewError(f"Unknown decision {decision!r}", 400)
-    decided_by = _text(decided_by, MAX_NAME, "name")
+    actor = accounts.current_user()
+    decided_by = actor["name"] if actor else _text(decided_by, MAX_NAME, "name")
     note = _text(note, MAX_NOTE, "note")
     with db.write_lock(conn):
         review = _by_token(conn, token)
         if review["status"] != "waiting":
             raise _closed(review)
+        refused = _check_refusal(review)
+        if refused:
+            raise refused
         if decision == "sent_back":
             commented = [n for n, s in _page_states(conn, review["id"]).items() if s["comment"]]
             if not commented and not note:
@@ -350,9 +424,21 @@ def decide(conn, token: str, decision: str, decided_by: str = "", note: str = ""
         now = _now()
         conn.execute(
             """UPDATE second_reviews SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?,
-                   updated_at = ?
+                   updated_at = ?, decided_by_user = ?
                WHERE id = ?""",
-            (decision, decided_by or review["reviewer_email"], note, now, now, review["id"]))
+            (decision, decided_by or review["reviewer_email"], note, now, now, accounts.current_user_id(),
+             review["id"]))
+        if actor:
+            book = review["source_filename"]
+            if decision == "approved":
+                message = f"{actor['name']} approved the second review of {book} - it can be published"
+            else:
+                comments = sum(1 for s in _page_states(conn, review["id"]).values() if s["comment"])
+                message = (f"{actor['name']} sent {book} back to you" +
+                           (f" with {comments} comment{'s' if comments != 1 else ''} to fix" if comments else ""))
+            notifications.notify(conn, review.get("requested_by_user"), f"second_review_{decision}",
+                                 message + notifications.quote(note), actor_id=actor["id"],
+                                 book=(book, review["total_pages"]), token=token)
     return summary(conn, _by_token(conn, token))
 
 
@@ -363,8 +449,21 @@ def cancel(conn, token: str) -> dict:
         review = _by_token(conn, token)
         if review["status"] not in OPEN:
             raise _closed(review)
+        refused = _cancel_refusal(review)
+        if refused:
+            raise refused
         conn.execute("UPDATE second_reviews SET status = 'cancelled', updated_at = ? WHERE id = ?",
                      (_now(), review["id"]))
+        actor = accounts.current_user()
+        if actor:
+            book = (review["source_filename"], review["total_pages"])
+            if review["status"] == "waiting":
+                notifications.notify(conn, review.get("reviewer_user"), "second_review_cancelled",
+                                     f"{actor['name']} cancelled the second review of {book[0]} - "
+                                     "there's nothing to check now", actor_id=actor["id"], book=book, token=token)
+            notifications.notify(conn, review.get("requested_by_user"), "second_review_cancelled",
+                                 f"{actor['name']} cancelled your second review of {book[0]}",
+                                 actor_id=actor["id"], book=book, token=token)
     return summary(conn, _by_token(conn, token))
 
 

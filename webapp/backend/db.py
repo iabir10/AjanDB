@@ -161,6 +161,46 @@ def init_db(conn: sqlite3.Connection):
             updated_at TEXT NOT NULL,
             PRIMARY KEY (review_id, page_number)
         );
+
+        -- User accounts (see accounts.py): once the first exists, everyone
+        -- signs in as themselves. Passwords as scrypt hashes; a signed-in
+        -- browser's session token kept only as its SHA-256.
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'viewer',
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            password_hash TEXT NOT NULL,
+            must_change_password INTEGER NOT NULL DEFAULT 1,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            created_by INTEGER,
+            last_sign_in_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+
+        -- In-app notifications (see notifications.py): what happened that
+        -- someone needs to know - a book sent to them to check, theirs
+        -- approved or sent back. The app sends no email.
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            message TEXT NOT NULL,
+            actor_id INTEGER,
+            source_filename TEXT,
+            total_pages INTEGER,
+            token TEXT,
+            created_at TEXT NOT NULL,
+            read_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
         """
     )
     # Added after the first release: which provider/model reads a QnA
@@ -171,6 +211,17 @@ def init_db(conn: sqlite3.Connection):
     # these two columns were.
     _add_missing_columns(conn, "second_reviews", {"sent_at": "TEXT"})
     _add_missing_columns(conn, "second_review_pages", {"checked_hash": "TEXT NOT NULL DEFAULT ''"})
+    # Who did what (accounts, 2026-12-08) - user ids, NULL for work done
+    # before accounts or with none set up. A page: who saved it, who approved
+    # it in a page-by-page review, who last corrected it since.
+    _add_missing_columns(conn, "documents", {
+        "added_by": "INTEGER", "reviewed_by": "INTEGER", "reviewed_at": "TEXT",
+        "edited_by": "INTEGER", "edited_at": "TEXT"})
+    _add_missing_columns(conn, "book_flags", {"ready_by": "INTEGER", "ready_at": "TEXT"})
+    _add_missing_columns(conn, "qna_pages", {"reviewed_by": "INTEGER"})
+    _add_missing_columns(conn, "second_reviews", {
+        "requested_by_user": "INTEGER", "reviewer_user": "INTEGER", "decided_by_user": "INTEGER"})
+    _add_missing_columns(conn, "second_review_pages", {"checked_by": "INTEGER"})
     conn.commit()
 
 
@@ -271,7 +322,8 @@ def file_sha256(path: str) -> str:
 
 
 def insert_chunks(conn: sqlite3.Connection, source_filename: str, source_type: str,
-                   category: str, chunks: list[dict], total_pages: int | None = None) -> list[int]:
+                   category: str, chunks: list[dict], total_pages: int | None = None,
+                   added_by: int | None = None, reviewed: bool = False) -> list[int]:
     """`chunks`: [{"page_number", "markdown", "confidence", "needs_review"}, ...]
     (see backend/convert.py). All chunks from one upload share source_filename,
     source_type, category and uploaded_at.
@@ -280,7 +332,11 @@ def insert_chunks(conn: sqlite3.Connection, source_filename: str, source_type: s
     Pass it explicitly when inserting a source file's chunks in more than one
     batch - e.g. scripts/chunked_upload.py processing a large book a few
     pages at a time - so every batch reports the true total instead of just
-    its own slice's size."""
+    its own slice's size.
+
+    `added_by`: the account saving them (None before accounts). `reviewed`:
+    approved by that person in a page-by-page review, so they're also
+    recorded as its reviewer."""
     uploaded_at = datetime.now(timezone.utc).isoformat()
     if total_pages is None:
         total_pages = len(chunks)
@@ -290,12 +346,14 @@ def insert_chunks(conn: sqlite3.Connection, source_filename: str, source_type: s
             """
             INSERT INTO documents
                 (source_filename, source_type, page_number, total_pages,
-                 uploaded_at, category, markdown, confidence, needs_review)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 uploaded_at, category, markdown, confidence, needs_review,
+                 added_by, reviewed_by, reviewed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (source_filename, source_type, chunk["page_number"], total_pages,
              uploaded_at, category, chunk["markdown"], chunk.get("confidence"),
-             int(bool(chunk.get("needs_review")))),
+             int(bool(chunk.get("needs_review"))), added_by,
+             added_by if reviewed else None, uploaded_at if reviewed else None),
         )
         ids.append(cur.lastrowid)
     conn.commit()
@@ -308,7 +366,7 @@ def get_document(conn: sqlite3.Connection, doc_id: int) -> dict | None:
 
 
 def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_review: bool,
-                    commit: bool = True) -> bool:
+                    commit: bool = True, edited: bool = False, edited_by: int | None = None) -> bool:
     """Overwrites one saved page's markdown and needs_review flag in place -
     for correcting a page from the Data Search tab after it's already been
     saved (a typo noticed later, or a "needs review" page that's now been
@@ -318,11 +376,19 @@ def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_
     in-place UPDATE is simpler than inserting another superseding row.
     The documents_au trigger keeps the FTS index in sync automatically.
     Returns False if doc_id doesn't exist. `commit=False` leaves it to a
-    caller's own transaction (second_review.py)."""
-    cur = conn.execute(
-        "UPDATE documents SET markdown = ?, needs_review = ? WHERE id = ?",
-        (markdown, int(bool(needs_review)), doc_id),
-    )
+    caller's own transaction (second_review.py). `edited`: a correction,
+    recorded as by `edited_by` (an account, or None before accounts) - not
+    set for a flag changed on its own (a second reviewer sending it back)."""
+    if edited:
+        cur = conn.execute(
+            "UPDATE documents SET markdown = ?, needs_review = ?, edited_by = ?, edited_at = ? WHERE id = ?",
+            (markdown, int(bool(needs_review)), edited_by, datetime.now(timezone.utc).isoformat(), doc_id),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE documents SET markdown = ?, needs_review = ? WHERE id = ?",
+            (markdown, int(bool(needs_review)), doc_id),
+        )
     if commit:
         conn.commit()
     return cur.rowcount > 0
@@ -400,7 +466,9 @@ def list_books(conn: sqlite3.Connection) -> list[dict]:
                AVG(latest_per_page.confidence) AS avg_confidence,
                MIN(latest_per_page.uploaded_at) AS first_uploaded_at,
                MAX(latest_per_page.uploaded_at) AS last_uploaded_at,
-               COALESCE(MAX(book_flags.ready_for_publish), 0) AS ready_for_publish
+               COALESCE(MAX(book_flags.ready_for_publish), 0) AS ready_for_publish,
+               MAX(book_flags.ready_by) AS ready_by,
+               MAX(book_flags.ready_at) AS ready_at
         FROM latest_per_page
         LEFT JOIN book_flags
             ON book_flags.source_filename = latest_per_page.source_filename
@@ -423,6 +491,28 @@ def list_books(conn: sqlite3.Connection) -> list[dict]:
     return books
 
 
+def book_reviewers(conn: sqlite3.Connection) -> dict[tuple[str, int], list[dict]]:
+    """Who reviewed each book's current pages: {(source_filename,
+    total_pages): [{user_id, pages, last_at}, ...]}, most pages first. Pages
+    reviewed before accounts (no user) aren't counted."""
+    rows = conn.execute(
+        _LATEST_PER_PAGE_CTE
+        + """
+        SELECT source_filename, total_pages, reviewed_by AS user_id, COUNT(*) AS pages,
+               MAX(reviewed_at) AS last_at
+        FROM latest_per_page
+        WHERE reviewed_by IS NOT NULL
+        GROUP BY source_filename, total_pages, reviewed_by
+        ORDER BY pages DESC, last_at DESC
+        """
+    ).fetchall()
+    found: dict[tuple[str, int], list[dict]] = {}
+    for r in rows:
+        found.setdefault((r["source_filename"], r["total_pages"]), []).append(
+            {"user_id": r["user_id"], "pages": r["pages"], "last_at": r["last_at"]})
+    return found
+
+
 def get_book_identity(conn: sqlite3.Connection, book_id: int) -> tuple[str, int] | None:
     """Resolves a book_id (from list_books()) to the (source_filename,
     total_pages) pair that actually identifies it - the same anchor lookup
@@ -436,15 +526,20 @@ def get_book_identity(conn: sqlite3.Connection, book_id: int) -> tuple[str, int]
 
 
 def set_ready_for_publish(conn: sqlite3.Connection, source_filename: str,
-                           total_pages: int, ready: bool, commit: bool = True) -> None:
+                           total_pages: int, ready: bool, commit: bool = True,
+                           user_id: int | None = None) -> None:
+    """Marks the book ready for publish or not; `user_id` is who marked it
+    (kept while it's marked, with when)."""
+    ready_at = datetime.now(timezone.utc).isoformat() if ready else None
     conn.execute(
         """
-        INSERT INTO book_flags (source_filename, total_pages, ready_for_publish)
-        VALUES (?, ?, ?)
+        INSERT INTO book_flags (source_filename, total_pages, ready_for_publish, ready_by, ready_at)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (source_filename, total_pages)
-        DO UPDATE SET ready_for_publish = excluded.ready_for_publish
+        DO UPDATE SET ready_for_publish = excluded.ready_for_publish,
+                      ready_by = excluded.ready_by, ready_at = excluded.ready_at
         """,
-        (source_filename, total_pages, int(bool(ready))),
+        (source_filename, total_pages, int(bool(ready)), user_id if ready else None, ready_at),
     )
     if commit:
         conn.commit()
@@ -772,16 +867,17 @@ def set_qna_page_error(conn: sqlite3.Connection, document_id: int, page_number: 
 
 
 def update_qna_page(conn: sqlite3.Connection, page_id: int, text: str, clean: str, fixes: str,
-                    notes: str, status: str) -> bool:
-    """A reviewer's save. Returns False if page_id doesn't exist."""
+                    notes: str, status: str, user_id: int | None = None) -> bool:
+    """A reviewer's save (`user_id`: who). Returns False if page_id doesn't exist."""
     if status not in ("review", "done"):
         raise ValueError(f"status must be 'review' or 'done', not {status!r}")
     cur = conn.execute(
         """
-        UPDATE qna_pages SET text = ?, clean = ?, fixes = ?, notes = ?, status = ?, reviewed_at = ?
+        UPDATE qna_pages SET text = ?, clean = ?, fixes = ?, notes = ?, status = ?, reviewed_at = ?,
+                             reviewed_by = ?
         WHERE id = ?
         """,
-        (text, clean, fixes, notes, status, datetime.now(timezone.utc).isoformat(), page_id),
+        (text, clean, fixes, notes, status, datetime.now(timezone.utc).isoformat(), user_id, page_id),
     )
     conn.commit()
     return cur.rowcount > 0

@@ -22,7 +22,29 @@ function safeLocalStorage() {
 }
 const storage = safeLocalStorage();
 
-// [input, localStorage key, apiKeyProblem kind (see render.js)]
+// --- Who's signed in (see backend/accounts.py). The server puts it on <body>
+// before this script runs. Before accounts are set up there's nobody, and
+// everyone can do everything, as the app always could. ---
+function readAccount() {
+  const data = (typeof document !== "undefined" && document.body && document.body.dataset) || {};
+  let user = null;
+  try {
+    user = data.user ? JSON.parse(data.user) : null;
+  } catch {
+    user = null;
+  }
+  return { on: data.accounts === "on" && Boolean(user), user, role: data.role === "viewer" ? "viewer" : "editor" };
+}
+const ACCOUNT = readAccount();
+const isViewer = ACCOUNT.role === "viewer";
+
+// API keys are kept in this browser per account: whoever signs in here next
+// doesn't get them. (Never on the server - only sent with each request.)
+function keyStorageName(base) {
+  return ACCOUNT.user ? `${base}:u${ACCOUNT.user.id}` : base;
+}
+
+// [input, localStorage key (before keyStorageName), apiKeyProblem kind (see render.js)]
 const KEY_FIELDS = [
   [anthropicKeyInput, LS_ANTHROPIC_KEY, "anthropic"],
   [openaiKeyInput, LS_OPENAI_KEY, "openai"],
@@ -59,7 +81,14 @@ function loadStoredKeys() {
     keyStatus.textContent = "Browser storage unavailable — keys won't be remembered between visits.";
     return;
   }
-  for (const [input, storageKey, kind] of KEY_FIELDS) {
+  for (const [input, base, kind] of KEY_FIELDS) {
+    const storageKey = keyStorageName(base);
+    if (storageKey !== base && storage.getItem(base) !== null) {
+      // Saved in this browser before accounts: theirs now, whoever signs in
+      // here first - and nobody else's.
+      if (storage.getItem(storageKey) === null) storage.setItem(storageKey, storage.getItem(base));
+      storage.removeItem(base);
+    }
     input.value = storage.getItem(storageKey) || "";
     checkKeyField(input, kind);  // flags a bad value remembered before this check existed
   }
@@ -70,7 +99,8 @@ updateKeySummary();
 // Saved as typed, minus surrounding whitespace - except a value that plainly
 // isn't a key (pasted terminal output, the other provider's key), which is
 // flagged instead of remembered, so a refresh can't bring it back.
-for (const [input, storageKey, kind] of KEY_FIELDS) {
+for (const [input, base, kind] of KEY_FIELDS) {
+  const storageKey = keyStorageName(base);
   input.addEventListener("input", () => {
     const problem = checkKeyField(input, kind);
     updateKeySummary();
@@ -86,7 +116,7 @@ for (const [input, storageKey, kind] of KEY_FIELDS) {
 // elsewhere, on picking an item, or on Esc - the way a menu is expected to.
 document.addEventListener("click", (e) => {
   for (const menu of document.querySelectorAll("details.menu[open], details.keys-menu[open]")) {
-    const pickedItem = e.target.closest && e.target.closest(".menu-items a, .menu-items button");
+    const pickedItem = e.target.closest && e.target.closest(".menu-items a, .menu-items button, .user-menu-items button");
     if (!menu.contains(e.target) || (pickedItem && menu.contains(pickedItem))) menu.removeAttribute("open");
   }
 });
@@ -98,9 +128,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.getElementById("clear-keys-btn").addEventListener("click", () => {
-  for (const [input, storageKey] of KEY_FIELDS) {
+  for (const [input, base] of KEY_FIELDS) {
     input.value = "";
-    if (storage) storage.removeItem(storageKey);
+    if (storage) storage.removeItem(keyStorageName(base));
   }
   for (const [input, , kind] of KEY_FIELDS) checkKeyField(input, kind);
   updateKeySummary();
@@ -156,6 +186,12 @@ tabButtons.forEach((btn) => {
 
 function showTab(tab) {
   document.querySelector(`.tab-btn[data-tab="${tab}"]`).click();
+}
+
+// The tabs this person can use: a viewer has no Data Store (adding to the
+// library) or QnA (checking slips) - they read, from Data Search.
+function tabAllowed(tab) {
+  return !isViewer || (tab !== "upload" && tab !== "qna");
 }
 
 // The tab a #hash names, or null.
@@ -814,6 +850,7 @@ function renderChunks(container, chunks, comments = {}) {
       (confidence ? `<span>${confidence}</span>` : "") +
       renderConfidenceBadges(chunk.markdown, chunk.confidence_spans) +
       `<span class="badge badge-warn chunk-needs-review-badge${chunk.needs_review ? "" : " hidden"}">Needs review</span>` +
+      pageWho(chunk, formatShortDate).map((who) => `<span class="chunk-who">${escapeHtml(who)}</span>`).join("") +
       `<button class="ghost edit-chunk-btn" type="button">Edit</button>` +
       `</div>` +
       (comment ? `<p class="chunk-review-comment"><strong>Second reviewer:</strong> ${escapeHtml(comment)}</p>` : "") +
@@ -2564,7 +2601,9 @@ function renderUnfinishedReviews(entries) {
     const when = entry.updated_at ? ` · ${formatShortDate(entry.updated_at)}` : "";
     // Still open somewhere - most often this browser before a reload, but it
     // could be someone else's window.
-    const open = entry.open_now ? " · open right now - Resume moves it here" : "";
+    const open = entry.open_now
+      ? ` · open right now${entry.open_by ? ` by ${entry.open_by}` : ""} - Resume moves it here`
+      : entry.user_name ? ` · by ${entry.user_name}` : "";
     item.innerHTML = `
       <div class="unfinished-text">
         <strong class="unfinished-name">${escapeHtml(entry.source_filename)}</strong>
@@ -2581,9 +2620,11 @@ function renderUnfinishedReviews(entries) {
     resumeBtn.addEventListener("click", async () => {
       // Taking over closes it wherever it's open: say so, in case that's
       // someone else at work on it (their key is never used either way).
-      if (entry.open_now && !confirm(
-        `${entry.source_filename} is open right now - in another window, or someone else may be ` +
-        "working on it. Take it over here? Changes not yet saved on the page open there would be lost.")) return;
+      if (entry.open_now && !confirm(entry.open_by && entry.open_by !== (ACCOUNT.user && ACCOUNT.user.name)
+        ? `${entry.open_by} has ${entry.source_filename} open right now. Take it over? They'll be told, and ` +
+          "the pages they've approved stay saved - changes not yet saved on the page open there would be lost."
+        : `${entry.source_filename} is open right now - in another window, or someone else may be ` +
+          "working on it. Take it over here? Changes not yet saved on the page open there would be lost.")) return;
       resumeBtn.disabled = true;
       resumeBtn.textContent = "Resuming…";
       errorEl.classList.add("hidden");
@@ -2682,9 +2723,44 @@ const secondReviewMailBtn = document.getElementById("second-review-mail-btn");
 const secondReviewDoneBtn = document.getElementById("second-review-done-btn");
 const checkFinishDialog = document.getElementById("check-finish-dialog");
 let secondReviewBook = null;  // {source_filename, total_pages} the dialog is sending
+const secondReviewToSelect = document.getElementById("second-review-to");
+let secondReviewEditors = [];  // with accounts: who it can go to ({id, name, email}), not counting you
 
+// With accounts, the second reviewer is one of the editors - anyone but you.
+let secondReviewEditorsLoad = 0;  // the latest load: an earlier one answering late is dropped
+async function loadSecondReviewEditors(again) {
+  const load = ++secondReviewEditorsLoad;
+  secondReviewToSelect.innerHTML = "";
+  secondReviewEditors = [];
+  secondReviewSendBtn.disabled = true;
+  let editors = [];
+  let failed = false;
+  try {
+    const res = await fetch("/api/editors");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    editors = (await res.json()).filter((e) => e.id !== ACCOUNT.user.id);
+  } catch {
+    failed = true;
+  }
+  if (load !== secondReviewEditorsLoad) return;
+  secondReviewEditors = editors;
+  if (failed) showSecondReviewError("Couldn't load the list of editors - close this and try again.");
+  for (const editor of secondReviewEditors) {
+    const option = document.createElement("option");
+    option.value = String(editor.id);
+    option.textContent = `${editor.name} (${editor.email})`;
+    secondReviewToSelect.appendChild(option);
+  }
+  const previous = again && secondReviewEditors.find((e) => e.email === again.reviewer_email);
+  if (previous) secondReviewToSelect.value = String(previous.id);
+  document.getElementById("second-review-no-editors").classList.toggle("hidden", failed || secondReviewEditors.length > 0);
+  secondReviewSendBtn.disabled = !secondReviewEditors.length;
+}
+
+// A dialog of this app's is open over the review screen: the keys belong
+// to it, never to the page behind (Ctrl+Enter mustn't approve that page).
 function secondReviewDialogsOpen() {
-  return Boolean(secondReviewDialog.open || checkFinishDialog.open);
+  return Boolean(secondReviewDialog.open || checkFinishDialog.open || usersDialog.open || passwordDialog.open);
 }
 
 // `again`: the second review it was sent back on - sent again, it goes to the
@@ -2702,7 +2778,12 @@ function openSecondReviewDialog(book, { again = null } = {}) {
   setSecondReviewSent(false);
   showSecondReviewError("");
   showDialog(secondReviewDialog);
-  (again ? secondReviewNoteInput : secondReviewEmailInput).focus();
+  if (ACCOUNT.on) {
+    loadSecondReviewEditors(again);
+    (again ? secondReviewNoteInput : secondReviewToSelect).focus();
+  } else {
+    (again ? secondReviewNoteInput : secondReviewEmailInput).focus();
+  }
 }
 
 // The form, or - once sent - how to let the second reviewer know.
@@ -2720,15 +2801,21 @@ function showSecondReviewError(message) {
 }
 
 async function sendForSecondReview() {
-  const email = secondReviewEmailInput.value.trim();
-  const from = secondReviewFromInput.value.trim();
+  // With accounts: the editor picked, and you as yourself.
+  const picked = ACCOUNT.on ? secondReviewEditors.find((e) => String(e.id) === secondReviewToSelect.value) : null;
+  const email = picked ? picked.email : secondReviewEmailInput.value.trim();
+  const from = ACCOUNT.on ? ACCOUNT.user.name : secondReviewFromInput.value.trim();
   const note = secondReviewNoteInput.value.trim();
+  if (ACCOUNT.on && !picked) {
+    showSecondReviewError("Pick who should do the second review.");
+    return;
+  }
   if (!email) {
     showSecondReviewError("Type the second reviewer's email.");
     secondReviewEmailInput.focus();
     return;
   }
-  if (storage) {
+  if (storage && !ACCOUNT.on) {
     if (from) storage.setItem(LS_REVIEWER_NAME, from);
     else storage.removeItem(LS_REVIEWER_NAME);
   }
@@ -2739,13 +2826,14 @@ async function sendForSecondReview() {
     const res = await fetch("/api/second-reviews", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...secondReviewBook, reviewer_email: email, requested_by: from, note }),
+      body: JSON.stringify({ ...secondReviewBook, reviewer_email: email, requested_by: from, note,
+        ...(picked ? { reviewer_user_id: picked.id } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Couldn't send it");
     const link = secondReviewLink(siteOrigin(), data.token);
     document.getElementById("second-review-sent-text").textContent =
-      `Done - ${data.source_filename} now waits for ${email} to approve it before it can be published. ` +
+      `Done - ${data.source_filename} now waits for ${picked ? picked.name : email} to approve it before it can be published. ` +
       "Let them know: open the ready-written email, or copy the link into a chat.";
     document.getElementById("second-review-link").value = link;
     secondReviewMailBtn.href = secondReviewEmail({ to: email, book: data.source_filename, link, note, from });
@@ -2814,7 +2902,7 @@ function renderSecondReviews(entries) {
     item.className = "unfinished-item";
     const waiting = entry.status === "waiting";
     const meta = waiting
-      ? `With ${entry.reviewer_email}` + (entry.requested_by ? ` · from ${entry.requested_by}` : "") +
+      ? `With ${entry.reviewer_name || entry.reviewer_email}` + (entry.requested_by ? ` · from ${entry.requested_by}` : "") +
         ` · ${entry.round > 1 ? "sent again" : "sent"} ${formatShortDate(entry.sent_at || entry.created_at)}` +
         ` · ${entry.pages_checked} of ${plural(entry.pages_stored, "page")} checked`
       : `Sent back by ${entry.decided_by || entry.reviewer_email} · ${formatShortDate(entry.decided_at || entry.updated_at)}` +
@@ -2829,11 +2917,12 @@ function renderSecondReviews(entries) {
       </div>
       <div class="unfinished-actions">` +
         (waiting
-          ? `<button type="button" class="btn-sm" data-action="open" title="Check it page by page">Open</button>
-             <button type="button" class="ghost btn-sm" data-action="copy">Copy link</button>`
+          ? (entry.can_check !== false
+            ? `<button type="button" class="btn-sm" data-action="open" title="Check it page by page">Open</button>` : "") +
+            `<button type="button" class="ghost btn-sm" data-action="copy">Copy link</button>`
           : `<button type="button" class="btn-sm" data-action="again">Send again…</button>
-             <button type="button" class="ghost btn-sm" data-action="library">Show in library</button>`) + `
-        <button type="button" class="ghost btn-sm" data-action="cancel">Cancel…</button>
+             <button type="button" class="ghost btn-sm" data-action="library">Show in library</button>`) +
+        (entry.can_cancel !== false ? `<button type="button" class="ghost btn-sm" data-action="cancel">Cancel…</button>` : "") + `
       </div>`;
     const errorEl = item.querySelector(".unfinished-error");
     const on = (action, handler) => {
@@ -2934,7 +3023,9 @@ function httpError(res, message) {
 // sent back or cancelled meanwhile (409 - not "someone else changed" it,
 // which is about one page), or gone with its book (404).
 function checkGone(err) {
-  return err.status === 404 || (err.status === 409 && !/^Someone else changed/.test(err.message));
+  // 403: no longer yours to check (your role or admin tick changed meanwhile).
+  return err.status === 404 || err.status === 403 ||
+    (err.status === 409 && !/^Someone else changed/.test(err.message));
 }
 
 // Why a second review can't be checked any more.
@@ -2961,6 +3052,10 @@ async function openCheck(token) {
   }
   if (uploadConverting) {
     showToast(`${uploadConverting} is still being converted - open the second review once it's done.`);
+    return;
+  }
+  if (isViewer) {
+    showToast("Second reviews are for editors - ask an admin if you should be doing this one.");
     return;
   }
   if (checkOpening === token) return;
@@ -3003,12 +3098,14 @@ async function loadCheck(token) {
     uploadJob.finish({ state: "error", title: "Couldn't open the second review", meta: err.message, actions: [] });
     return;
   }
-  if (info.status !== "waiting" || !info.pages.length) {
+  if (info.status !== "waiting" || !info.pages.length || info.can_check === false) {
     notOpened();
     uploadJob.finish({
       state: "info",
       title: `Second review of ${info.source_filename}`,
-      meta: info.pages.length ? checkClosedText(info) : "None of its pages are in the library any more.",
+      meta: !info.pages.length ? "None of its pages are in the library any more."
+        : info.status !== "waiting" ? checkClosedText(info)
+          : `It was sent to ${info.reviewer_name || info.reviewer_email} - only they, or an admin, can check it.`,
       actions: [{ label: "Show in library", primary: true, onClick: () => showBookInLibrary(info.source_filename) }],
     });
     return;
@@ -3229,7 +3326,7 @@ async function decideCheck(decision) {
   const unchecked = pages.filter((p) => !p.checked).length;
   const comments = pages.filter((p) => p.comment).length;
   const note = document.getElementById("check-finish-note").value.trim();
-  const by = document.getElementById("check-finish-by").value.trim();
+  const by = ACCOUNT.on ? ACCOUNT.user.name : document.getElementById("check-finish-by").value.trim();
   if (decision === "approve") {
     if (unchecked && !confirm(`${plural(unchecked, "page")} not checked yet. Approve ${info.source_filename} anyway?`)) return;
     if (comments && !confirm(`You left ${plural(comments, "comment")}. Approve anyway? To have ${to} fix ` +
@@ -3253,7 +3350,7 @@ async function decideCheck(decision) {
     const approved = decision === "approve";
     // The first reviewer gave an email ("Malee <malee@example.com>", say):
     // offer the ready-written news, to that address.
-    const tellTo = emailIn(info.requested_by);
+    const tellTo = info.requested_by_email || emailIn(info.requested_by);
     const tell = tellTo ? secondReviewDecisionEmail({
       to: tellTo, book: info.source_filename, approved, by: data.decided_by, note,
       comments: data.comments, link: `${siteOrigin()}/#search`,
@@ -3554,7 +3651,8 @@ function docxExportBlocker(book) {
 function syncPublishButton(button, book) {
   const blocker = book.ready_for_publish ? "" : secondReviewBlocker(book.second_review);
   button.disabled = Boolean(blocker);
-  button.title = blocker;
+  button.title = blocker || (book.ready_for_publish && book.ready_by_name
+    ? `Marked ready for publish by ${book.ready_by_name}${book.ready_at ? ` · ${formatShortDate(book.ready_at)}` : ""}` : "");
 }
 
 function syncDocxExportButton(button, book) {
@@ -3569,7 +3667,13 @@ function syncDocxExportButton(button, book) {
 function bookBadgesHtml(book) {
   return (book.needs_review_count
     ? `<span class="badge badge-needs-review">${plural(book.needs_review_count, "page")} to review</span>` : "") +
-    (book.resumable ? `<span class="badge badge-resumable">Incomplete</span>` : "") +
+    (book.reviewing_now
+      ? `<span class="badge badge-info">Being reviewed by ${escapeHtml(book.reviewing_now)}</span>`
+      : book.resumable
+        ? `<span class="badge badge-resumable"${book.review_paused_by
+          ? ` title="Last worked on by ${escapeHtml(book.review_paused_by)}"` : ""}>Incomplete` +
+          `${book.review_paused_by ? ` · ${escapeHtml(book.review_paused_by)}` : ""}</span>`
+        : "") +
     secondReviewBadgeHtml(book.second_review);
 }
 
@@ -3602,6 +3706,7 @@ function renderBookCard(book) {
     (book.category ? `<span>${escapeHtml(book.category)}</span>` : "") +
     (confidence ? `<span>${escapeHtml(confidence)}</span>` : "") +
     (added ? `<span>Added ${escapeHtml(added)}</span>` : "") +
+    (reviewersText(book.reviewed_by) ? `<span class="book-who">${escapeHtml(reviewersText(book.reviewed_by))}</span>` : "") +
     `<span class="book-badges">${bookBadgesHtml(book)}</span>` +
     `</div>` +
     `</div>` +
@@ -3610,12 +3715,12 @@ function renderBookCard(book) {
       ? `<button class="btn-sm resume-book-btn" type="button">▶ Resume conversion</button>` : "") +
     // Its second review: to check (anyone may be the second reviewer - there
     // are no accounts), or sent back to fix and send again.
-    (second && second.status === "waiting"
+    (second && second.status === "waiting" && second.can_check !== false
       ? `<button class="btn-sm open-check-btn" type="button" ` +
-        `title="Sent to ${escapeHtml(second.reviewer_email)} - check it page by page">Open second review</button>` : "") +
+        `title="Sent to ${escapeHtml(second.reviewer_name || second.reviewer_email)} - check it page by page">Open second review</button>` : "") +
     (second && second.status === "sent_back"
       ? `<button class="btn-sm send-again-btn" type="button" ` +
-        `title="Fixed the pages they commented on? Send it to ${escapeHtml(second.reviewer_email)} again">Send again…</button>` : "") +
+        `title="Fixed the pages they commented on? Send it to ${escapeHtml(second.reviewer_name || second.reviewer_email)} again">Send again…</button>` : "") +
     `<button class="ghost btn-sm view-book-btn" type="button" aria-expanded="false">View pages</button>` +
     `<details class="menu export-menu">` +
     `<summary class="btn ghost btn-sm">Export</summary>` +
@@ -3640,7 +3745,7 @@ function renderBookCard(book) {
     `<div class="menu-items menu-right">` +
     (secondReviewOpen(second)
       ? `<button class="copy-check-link-btn" type="button">Copy second review link</button>` +
-        `<button class="cancel-check-btn" type="button">Cancel second review…</button>`
+        (second.can_cancel !== false ? `<button class="cancel-check-btn" type="button">Cancel second review…</button>` : "")
       : `<button class="send-second-btn" type="button"` +
         (book.resumable ? ` disabled title="Finish reviewing it page by page first"` : "") +
         `>Send for second review…</button>`) +
@@ -4707,17 +4812,386 @@ document.getElementById("qna-done-btn").addEventListener("click", async () => {
   }
 });
 
+// --- Accounts (see backend/accounts.py): who's signed in, in the header's
+// menu; changing your own password; and, for an admin, Manage users -
+// adding people (each gets a one-time password to pass on), their role,
+// resets and turning an account off. Before accounts are set up the header
+// offers to set them up instead. ---
+const userMenu = document.getElementById("user-menu");
+const usersDialog = document.getElementById("users-dialog");
+const usersList = document.getElementById("users-list");
+const passwordDialog = document.getElementById("password-dialog");
+const manageUsersBtn = document.getElementById("manage-users-btn");
+
+userMenu.classList.toggle("hidden", !ACCOUNT.on);
+// Only where the website makes the first admin (an install without a site
+// password); on a server it's done from the terminal (backend/make_admin.py).
+document.getElementById("setup-accounts-link").classList.toggle("hidden",
+  ACCOUNT.on || document.body.dataset.setup !== "web");
+if (ACCOUNT.on) {
+  const { user } = ACCOUNT;
+  document.getElementById("user-initial").textContent = (user.name.trim().charAt(0) || "?").toUpperCase();
+  document.getElementById("user-menu-name").textContent = user.name.split(" ")[0];
+  document.getElementById("user-menu-fullname").textContent = user.name;
+  document.getElementById("user-menu-email").textContent = user.email;
+  document.getElementById("user-menu-role").textContent = roleText(user);
+  manageUsersBtn.classList.toggle("hidden", !user.is_admin);
+}
+
+document.getElementById("sign-out-btn").addEventListener("click", async () => {
+  try {
+    await fetch("/logout", { method: "POST" });
+  } catch {
+    // Offline: the sign-in page still comes up, and the session ends with its month.
+  }
+  if (typeof location !== "undefined") location.href = "/login";
+});
+
+// Changing your own password: every other browser you're signed in on is
+// signed out.
+function showPasswordError(message) {
+  const el = document.getElementById("password-error");
+  el.textContent = message;
+  el.classList.toggle("hidden", !message);
+}
+
+document.getElementById("change-password-btn").addEventListener("click", () => {
+  for (const id of ["current-password", "new-password", "new-password2"]) document.getElementById(id).value = "";
+  showPasswordError("");
+  showDialog(passwordDialog);
+  document.getElementById("current-password").focus();
+});
+document.getElementById("password-cancel-btn").addEventListener("click", () => closeDialog(passwordDialog));
+document.getElementById("password-save-btn").addEventListener("click", async () => {
+  const saveBtn = document.getElementById("password-save-btn");
+  const current = document.getElementById("current-password").value;
+  const next = document.getElementById("new-password").value;
+  if (next !== document.getElementById("new-password2").value) {
+    showPasswordError("The two new passwords don't match - type them again.");
+    return;
+  }
+  saveBtn.disabled = true;
+  showPasswordError("");
+  try {
+    const res = await fetch("/api/me/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't change your password");
+    closeDialog(passwordDialog);
+    showToast("Password changed - any other browser you were signed in on is signed out");
+  } catch (err) {
+    showPasswordError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+// Manage users (admins).
+function showUsersError(message) {
+  const el = document.getElementById("users-error");
+  el.textContent = message;
+  el.classList.toggle("hidden", !message);
+}
+
+function showOneTimePassword(text, password) {
+  document.getElementById("one-time-password-text").textContent = text;
+  document.getElementById("one-time-password-value").value = password;
+  document.getElementById("one-time-password").classList.remove("hidden");
+}
+
+async function loadUsers() {
+  const res = await fetch("/api/users");
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "Couldn't load the accounts");
+  renderUsers(Array.isArray(data) ? data : []);
+}
+
+// What an admin changes about someone; the list is drawn again from the
+// server either way, so it never shows a change that didn't happen.
+async function changeUser(user, change) {
+  showUsersError("");
+  let done = false;
+  try {
+    const res = await fetch(`/api/users/${user.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(change),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't change it");
+    done = true;
+  } catch (err) {
+    showUsersError(err.message);
+  }
+  if (done && user.id === ACCOUNT.user.id && change.is_admin === false) {
+    // No longer an admin: this list isn't yours to see any more.
+    closeDialog(usersDialog);
+    manageUsersBtn.classList.add("hidden");
+    ACCOUNT.user.is_admin = false;
+    document.getElementById("user-menu-role").textContent = roleText(ACCOUNT.user);
+    showToast("You're no longer an admin");
+    return;
+  }
+  try {
+    await loadUsers();
+  } catch (err) {
+    showUsersError(err.message);
+  }
+}
+
+function renderUsers(users) {
+  usersList.innerHTML = "";
+  for (const user of users) {
+    const item = document.createElement("li");
+    item.className = "user-row" + (user.disabled ? " is-off" : "");
+    const you = user.id === ACCOUNT.user.id;
+    const seen = user.disabled ? "turned off"
+      : user.must_change_password ? "hasn't chosen a password yet"
+        : user.last_sign_in_at ? `last signed in ${formatShortDate(user.last_sign_in_at)}` : "";
+    item.innerHTML = `
+      <div class="user-row-who">
+        <strong>${escapeHtml(user.name)}${you ? " (you)" : ""}</strong>
+        <span class="hint small">${escapeHtml(user.email)}${seen ? ` · ${escapeHtml(seen)}` : ""}</span>
+      </div>
+      <div class="user-row-controls">
+        <label class="sr-only" for="user-role-${user.id}">Role for ${escapeHtml(user.name)}</label>
+        <select id="user-role-${user.id}" data-field="role">
+          <option value="editor"${user.role === "editor" ? " selected" : ""}>Editor</option>
+          <option value="viewer"${user.role === "viewer" ? " selected" : ""}>Viewer</option>
+        </select>
+        <label class="checkbox-label"><input type="checkbox" data-field="is_admin"${user.is_admin ? " checked" : ""}> Admin</label>
+        <button type="button" class="ghost btn-sm" data-action="reset">Reset password…</button>` +
+        (you ? "" : `<button type="button" class="ghost btn-sm" data-action="toggle">${user.disabled ? "Turn on" : "Turn off…"}</button>`) + `
+      </div>`;
+    const roleSelect = item.querySelector('[data-field="role"]');
+    roleSelect.addEventListener("change", () => changeUser(user, { role: roleSelect.value }));
+    const adminBox = item.querySelector('[data-field="is_admin"]');
+    // An admin is an editor too.
+    adminBox.addEventListener("change", () => changeUser(user, adminBox.checked ? { is_admin: true, role: "editor" } : { is_admin: false }));
+    item.querySelector('[data-action="reset"]').addEventListener("click", async () => {
+      if (!confirm(`Reset ${user.name}'s password? They're signed out everywhere and sign in next with a new ` +
+        "one-time password you pass on.")) return;
+      showUsersError("");
+      try {
+        const res = await fetch(`/api/users/${user.id}/reset-password`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Couldn't reset it");
+        showOneTimePassword(`${user.name}'s new one-time password - they sign in with ${user.email} and this:`,
+          data.temporary_password);
+      } catch (err) {
+        showUsersError(err.message);
+      }
+    });
+    const toggleBtn = item.querySelector('[data-action="toggle"]');
+    if (!you) {
+      toggleBtn.addEventListener("click", () => {
+        if (!user.disabled && !confirm(`Turn off ${user.name}'s account? They're signed out and can't sign in ` +
+          "until it's turned on again. Everything they did stays, with their name on it.")) return;
+        changeUser(user, { disabled: !user.disabled });
+      });
+    }
+    usersList.appendChild(item);
+  }
+}
+
+manageUsersBtn.addEventListener("click", async () => {
+  document.getElementById("one-time-password").classList.add("hidden");
+  showUsersError("");
+  showDialog(usersDialog);
+  try {
+    await loadUsers();
+  } catch (err) {
+    showUsersError(err.message);
+  }
+});
+document.getElementById("users-close-btn").addEventListener("click", () => closeDialog(usersDialog));
+document.getElementById("add-user-admin").addEventListener("change", () => {
+  if (document.getElementById("add-user-admin").checked) document.getElementById("add-user-role").value = "editor";
+});
+document.getElementById("add-user-btn").addEventListener("click", async () => {
+  const addBtn = document.getElementById("add-user-btn");
+  const fields = {
+    name: document.getElementById("add-user-name").value.trim(),
+    email: document.getElementById("add-user-email").value.trim(),
+    role: document.getElementById("add-user-role").value || "viewer",
+    is_admin: document.getElementById("add-user-admin").checked,
+  };
+  showUsersError("");
+  addBtn.disabled = true;
+  try {
+    const res = await fetch("/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't add them");
+    for (const id of ["add-user-name", "add-user-email"]) document.getElementById(id).value = "";
+    document.getElementById("add-user-admin").checked = false;
+    showOneTimePassword(`${data.user.name} can sign in now, with ${data.user.email} and this one-time password:`,
+      data.temporary_password);
+    await loadUsers();
+  } catch (err) {
+    showUsersError(err.message);
+  } finally {
+    addBtn.disabled = false;
+  }
+});
+document.getElementById("one-time-password-copy").addEventListener("click", async () => {
+  await copyText(document.getElementById("one-time-password-value").value);
+  showToast("Copied");
+});
+
+// --- Notifications (see backend/notifications.py): the bell in the header -
+// a book sent to you to check, yours approved or sent back, a review of
+// yours taken over, your role changed. The app sends no email, so this is
+// where people hear of things: asked for every minute and whenever the tab
+// comes back into view. New ones also show as a toast, and - if you've
+// turned them on - as desktop alerts while AjanDB is open in a tab. ---
+const notificationsMenu = document.getElementById("notifications-menu");
+const notificationsList = document.getElementById("notifications-list");
+const desktopAlertsBtn = document.getElementById("desktop-alerts-btn");
+const NOTIFICATIONS_POLL_MS = 60 * 1000;
+const LS_DESKTOP_ALERTS = "ajandb_desktop_alerts";  // per account (keyStorageName)
+let notificationsSeen = null;  // the newest id seen so far - null until the first load, which tells of nothing
+
+function desktopAlertsSupported() {
+  return typeof Notification !== "undefined";
+}
+
+function desktopAlertsOn() {
+  return desktopAlertsSupported() && Notification.permission === "granted" &&
+    Boolean(storage && storage.getItem(keyStorageName(LS_DESKTOP_ALERTS)) === "1");
+}
+
+function syncDesktopAlertsBtn() {
+  desktopAlertsBtn.classList.toggle("hidden", !ACCOUNT.on || !desktopAlertsSupported());
+  desktopAlertsBtn.textContent = desktopAlertsOn()
+    ? "Desktop alerts are on - turn off" : "Also show them as desktop alerts";
+}
+
+async function loadNotifications() {
+  if (!ACCOUNT.on) return;
+  let data;
+  try {
+    const res = await fetch("/api/notifications");
+    if (!res.ok) return;
+    data = await res.json();
+  } catch {
+    return;  // offline: try again next time
+  }
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (notificationsSeen !== null) {
+    const fresh = items.filter((n) => n.id > notificationsSeen && !n.read);
+    if (fresh.length) {
+      showToast(fresh[0].message);
+      if (desktopAlertsOn() && (typeof document.visibilityState === "undefined" || document.visibilityState !== "visible")) {
+        for (const n of fresh.slice(0, 3)) {
+          try {
+            new Notification("AjanDB", { body: n.message, tag: `ajandb-${n.id}` });
+          } catch {
+            // Some browsers only allow them from a service worker - the bell still has it.
+          }
+        }
+      }
+      // What it's about may be on screen: brought up to date.
+      if (fresh.some((n) => n.kind.startsWith("second_review"))) {
+        loadSecondReviews();
+        loadBooks();
+      }
+    }
+  }
+  notificationsSeen = Math.max(notificationsSeen || 0, ...items.map((n) => n.id));
+  renderNotifications(Number(data.unread) || 0, items);
+}
+
+function renderNotifications(unread, items) {
+  const count = document.getElementById("notifications-count");
+  count.textContent = unread > 9 ? "9+" : String(unread);
+  count.classList.toggle("hidden", !unread);
+  document.getElementById("notifications-summary").setAttribute("aria-label",
+    unread ? `Notifications - ${unread} unread` : "Notifications");
+  document.title = unread ? `(${unread}) AjanDB` : "AjanDB";
+  notificationsList.innerHTML = "";
+  for (const n of items) {
+    const item = document.createElement("li");
+    item.className = "notification" + (n.read ? "" : " is-unread");
+    item.innerHTML = `<button type="button" class="notification-btn">` +
+      `<span class="notification-text">${escapeHtml(n.message)}</span>` +
+      `<span class="notification-when">${escapeHtml(formatShortDate(n.created_at))}</span></button>`;
+    item.querySelector(".notification-btn").addEventListener("click", () => openNotification(n));
+    notificationsList.appendChild(item);
+  }
+  document.getElementById("notifications-empty").classList.toggle("hidden", items.length > 0);
+  document.getElementById("notifications-read-all-btn").disabled = !unread;
+}
+
+async function markNotificationsRead(ids = null) {
+  try {
+    await fetch("/api/notifications/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ids ? { ids } : {}),
+    });
+  } catch {
+    // Offline: it stays unread until next time.
+  }
+  await loadNotifications();
+}
+
+// Takes you to what it's about: the check sent to you, or the book.
+function openNotification(n) {
+  notificationsMenu.removeAttribute("open");
+  if (!n.read) markNotificationsRead([n.id]);
+  if (n.kind === "second_review_request" && n.token) {
+    openCheck(n.token);
+  } else if (n.source_filename) {
+    showBookInLibrary(n.source_filename);
+  }
+}
+
+document.getElementById("notifications-read-all-btn").addEventListener("click", () => markNotificationsRead());
+desktopAlertsBtn.addEventListener("click", async () => {
+  const name = keyStorageName(LS_DESKTOP_ALERTS);
+  if (desktopAlertsOn()) {
+    if (storage) storage.removeItem(name);
+  } else {
+    const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (permission === "granted") {
+      if (storage) storage.setItem(name, "1");
+    } else {
+      showToast("Your browser blocked them - allow notifications for this site in its settings to turn them on.");
+    }
+  }
+  syncDesktopAlertsBtn();
+});
+
+notificationsMenu.classList.toggle("hidden", !ACCOUNT.on);
+syncDesktopAlertsBtn();
+if (ACCOUNT.on) {
+  loadNotifications();
+  const timer = setInterval(loadNotifications, NOTIFICATIONS_POLL_MS);
+  if (timer && typeof timer.unref === "function") timer.unref();  // (tests: never holds Node open)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") loadNotifications();
+  });
+}
+
 // Open the tab the address names (#search), else the one used last. Runs
 // last of all, once every tab's own click handlers (QnA's list refresh) are
 // wired up.
 {
   const fromHash = typeof location !== "undefined" ? tabFromHash(location.hash) : null;
   const remembered = storage ? storage.getItem(LS_TAB) : null;
-  const initial = fromHash || (remembered && TAB_HASH[remembered] ? remembered : null);
+  const candidate = fromHash || (remembered && TAB_HASH[remembered] ? remembered : null);
+  const initial = candidate && tabAllowed(candidate) ? candidate : (isViewer ? "search" : null);
   if (initial && initial !== "upload") showTab(initial);
   window.addEventListener("hashchange", () => {
     const tab = tabFromHash(location.hash);
-    if (tab) showTab(tab);
+    if (tab && tabAllowed(tab)) showTab(tab);
   });
 }
 

@@ -8,9 +8,11 @@ Run with:
 """
 import asyncio
 import base64
+import contextvars
 import hashlib
 import hmac
 import html
+import json
 import mimetypes
 import os
 import re
@@ -28,27 +30,40 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (book_compiler, book_docx, book_identity, categorize, content_studio, convert, db, models,
-               originals, qna, review, second_review, sources, spellcheck, tts)
+from . import (accounts, book_compiler, book_docx, book_identity, categorize, content_studio, convert, db,
+               models, notifications, originals, qna, review, second_review, sources, spellcheck, tts)
+from .redact import redact_keys
 
 app = FastAPI(title="AjanDB")
 
 
-# --- Tester password ---
-# When AJANDB_PASSWORD is set (deploy.sh sets one whenever it opens a public
-# tunnel; a server sets it in webapp/.env), every request - pages, API,
-# images - needs it. This app has no user accounts, and a shared link would
-# otherwise expose the whole library, deleting included, plus whatever API
-# key the server holds.
+# --- Signing in ---
+# Two ways, by whether user accounts have started (see accounts.py):
 #
-# A browser gets the app's own sign-in page, and the password, once right,
-# is remembered as a cookie. It used to be the browser's built-in HTTP Basic
-# pop-up, which some browsers - and the in-app browsers of chat apps, where
-# testers tap the link - never show: the tester saw a blank page and no way
-# in. HTTP Basic credentials still work, for scripts and curl.
-_AUTH_COOKIE = "ajandb_auth"
+#   Accounts: everyone signs in with their own email and password, and what
+#   they may do follows their role - checked here before every request
+#   (accounts.refusal). A signed-in browser holds a session cookie.
+#
+#   No accounts yet: as before. When AJANDB_PASSWORD is set (deploy.sh sets
+#   one whenever it opens a public tunnel; a server sets it in webapp/.env),
+#   every request - pages, API, images - needs that one shared password,
+#   remembered as a cookie; without it the app is open (a local install).
+#   The /setup page makes the first account - asking for that password,
+#   when there is one - and from then on it's accounts.
+#
+# A browser gets the app's own sign-in page. It used to be the browser's
+# built-in HTTP Basic pop-up, which some browsers - and the in-app browsers
+# of chat apps, where testers tap the link - never show: the tester saw a
+# blank page and no way in. With the shared password, HTTP Basic still
+# works for scripts and curl. With accounts it doesn't - it would let a script
+# try passwords as fast as it liked; a script signs in through /login (which
+# slows wrong guesses) and keeps the session cookie, as a browser does.
+_AUTH_COOKIE = "ajandb_auth"        # the shared site password's
+_SESSION_COOKIE = "ajandb_session"  # an account's
 _AUTH_COOKIE_MAX_AGE = 30 * 24 * 3600  # a month, then the sign-in page again
-_OPEN_PATHS = ("/login",)
+_OPEN_PATHS = ("/login", "/setup")
+# All someone may reach while they still have to choose their own password.
+_FIRST_PASSWORD_PATHS = ("/password", "/logout")
 
 
 def _tester_password() -> str | None:
@@ -62,17 +77,23 @@ def _auth_token(password: str) -> str:
     return hmac.new(password.encode(), b"AjanDB tester sign-in", hashlib.sha256).hexdigest()
 
 
+def _basic_credentials(request: Request) -> tuple[str, str]:
+    """(user, password) from an HTTP Basic header, or ("", "")."""
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            user, _, password = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+            return user, password
+        except (ValueError, UnicodeDecodeError):
+            pass  # malformed header - treated as no password
+    return "", ""
+
+
 def _signed_in(request: Request, password: str) -> bool:
     cookie = request.cookies.get(_AUTH_COOKIE, "")
     if cookie and secrets.compare_digest(cookie.encode(), _auth_token(password).encode()):
         return True
-    supplied = ""
-    header = request.headers.get("authorization", "")
-    if header.lower().startswith("basic "):
-        try:
-            supplied = base64.b64decode(header[6:]).decode("utf-8").partition(":")[2]
-        except (ValueError, UnicodeDecodeError):
-            pass  # malformed header - treated as no password
+    supplied = _basic_credentials(request)[1]
     return secrets.compare_digest(supplied.encode(), password.encode())
 
 
@@ -82,12 +103,20 @@ def _safe_next(target) -> str:
     return target if target.startswith("/") and not target.startswith(("//", "/\\")) else "/"
 
 
-_SIGN_IN_PAGE = """<!doctype html>
+def _with_conn(fn, *args, **kwargs):
+    conn = db.get_connection()
+    try:
+        return fn(conn, *args, **kwargs)
+    finally:
+        conn.close()
+
+
+_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in - AjanDB</title>
+<title>{title} - AjanDB</title>
 <style>
   :root { color-scheme: light dark; --bg: #f3f5f7; --panel: #fff; --fg: #1b222c; --muted: #586170;
     --border: #c7cdd5; --accent: #2f5d50; --accent-hover: #244a40; --accent-fg: #fff;
@@ -109,62 +138,202 @@ _SIGN_IN_PAGE = """<!doctype html>
   p { margin: 0 0 1.1rem; color: var(--muted); font-size: .92rem; }
   .error { margin: 0 0 1rem; padding: .55rem .75rem; border-radius: 8px; background: var(--danger-bg);
     color: var(--danger); font-weight: 600; }
-  label { display: block; margin-bottom: .35rem; font-size: .88rem; font-weight: 600; color: var(--muted); }
-  input[type=password] { width: 100%; min-height: 2.6rem; padding: .5rem .75rem; border: 1px solid var(--border);
+  label { display: block; margin: .85rem 0 .35rem; font-size: .88rem; font-weight: 600; color: var(--muted); }
+  label:first-of-type { margin-top: 0; }
+  input:not([type=hidden]) { width: 100%; min-height: 2.6rem; padding: .5rem .75rem; border: 1px solid var(--border);
     border-radius: 8px; background: var(--panel); color: var(--fg); font: inherit; }
-  input[type=password]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
-  button { width: 100%; min-height: 2.6rem; margin-top: 1rem; border: 0; border-radius: 8px;
+  input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+  button { width: 100%; min-height: 2.6rem; margin-top: 1.1rem; border: 0; border-radius: 8px;
     background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 650; cursor: pointer; }
   button:hover { background: var(--accent-hover); }
   button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+  .note { margin: 1rem 0 0; font-size: .85rem; }
+  .note code { display: block; padding: .6rem .7rem; border-radius: 8px; background: var(--bg);
+    color: var(--fg); font: 12.5px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere;
+    user-select: all; }
+  .note .link-btn { width: auto; min-height: 0; margin: 0; padding: 0; background: none; color: var(--accent);
+    text-decoration: underline; font-weight: 600; }
+  .note .link-btn:hover { background: none; color: var(--accent-hover); }
 </style>
 </head>
 <body>
-<form method="post" action="/login">
+<form method="{method}" action="{action}">
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M8 10.6c2.7-1.3 5.3-1.3 8 0v11.8c-2.7-1.3-5.3-1.3-8 0zM24 10.6c-2.7-1.3-5.3-1.3-8 0v11.8c2.7-1.3 5.3-1.3 8 0z"/></svg>
     <span>AjanDB</span>
   </div>
-  <h1>Sign in</h1>
-  <p>Type the tester password you were given.</p>
+  <h1>{heading}</h1>
+  <p>{intro}</p>
   {error}
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  {fields}
   <input type="hidden" name="next" value="{next}">
-  <button type="submit">Sign in</button>
+  <button type="submit">{button}</button>
+  {note}
 </form>
 </body>
 </html>
 """
 
 
-def _sign_in_page(next_path: str = "/", error: str = "", status_code: int = 401) -> HTMLResponse:
-    # {error} first: `next` comes from the request, and a "{error}" inside it
-    # must stay text, not become markup inside the value="" attribute.
-    body = _SIGN_IN_PAGE.replace(
-        "{error}", f'<p class="error" role="alert">{html.escape(error)}</p>' if error else "").replace(
-        "{next}", html.escape(_safe_next(next_path)))
+def _field(name: str, label: str, kind: str = "password", autocomplete: str = "",
+           autofocus: bool = False, value: str = "") -> str:
+    return (f'<label for="{name}">{html.escape(label)}</label>'
+            f'<input id="{name}" name="{name}" type="{kind}" autocomplete="{autocomplete}" required'
+            f'{" autofocus" if autofocus else ""} value="{html.escape(value)}">')
+
+
+def _page(*, title: str, heading: str, intro: str, action: str, fields: str, button: str,
+          next_path: str = "/", error: str = "", note: str = "", status_code: int = 200,
+          method: str = "post") -> HTMLResponse:
+    values = {
+        "method": method,
+        "title": html.escape(title), "heading": html.escape(heading), "intro": html.escape(intro),
+        "action": action, "fields": fields, "button": html.escape(button),
+        "next": html.escape(_safe_next(next_path)), "note": note,
+        "error": f'<p class="error" role="alert">{html.escape(error)}</p>' if error else "",
+    }
+    # One pass: a "{next}" inside a value (it comes from the request) stays
+    # text, and the stylesheet's braces aren't placeholders.
+    body = re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), _PAGE)
     return HTMLResponse(body, status_code=status_code)
 
 
+def _sign_in_page(next_path: str = "/", error: str = "", status_code: int = 401, *,
+                  accounts_on: bool = False, email: str = "") -> HTMLResponse:
+    if accounts_on:
+        return _page(title="Sign in", heading="Sign in", intro="With your email and AjanDB password.",
+                     action="/login", button="Sign in", next_path=next_path, error=error,
+                     status_code=status_code,
+                     fields=_field("email", "Email", "email", "username", autofocus=not email, value=email) +
+                     _field("password", "Password", autocomplete="current-password", autofocus=bool(email)),
+                     note='<p class="note">Forgotten your password? Ask an admin to reset it.</p>')
+    return _page(title="Sign in", heading="Sign in", intro="Type the tester password you were given.",
+                 action="/login", button="Sign in", next_path=next_path, error=error, status_code=status_code,
+                 fields=_field("password", "Password", autocomplete="current-password", autofocus=True))
+
+
+def _web_setup_allowed() -> bool:
+    """Whether /setup may make the first admin: only on an install without a
+    site password - your own computer. On a server, whoever knows the site
+    password (every tester) could otherwise claim admin, so the first admin
+    is made from the server's terminal instead (see make_admin.py)."""
+    return not _tester_password()
+
+
+_MAKE_ADMIN_COMMAND = ('cd ~/AjanDB && docker compose exec -w /app/webapp ajandb '
+                       'python -m backend.make_admin "Your Name" you@example.com')
+
+
+def _server_setup_page(status_code: int = 200) -> HTMLResponse:
+    return _page(
+        title="Set up accounts", heading="Set up accounts",
+        intro="On this server the first admin account is made from the server's terminal, so nobody who "
+              "only knows the site password can claim it. Whoever runs the server types:",
+        action="/", method="get", button="Back to AjanDB", status_code=status_code,
+        fields=f'<p class="note"><code>{html.escape(_MAKE_ADMIN_COMMAND)}</code></p>'
+               '<p class="note">It prints a one-time password to sign in with.</p>')
+
+
+def _setup_page(error: str = "", name: str = "", email: str = "", status_code: int = 200) -> HTMLResponse:
+    return _page(
+        title="Set up accounts", heading="Set up accounts",
+        intro="Make your own account - you'll be its first admin, and add everyone else from the app. "
+              "After this, everyone signs in as themselves.",
+        action="/setup", button="Create my account", error=error, status_code=status_code,
+        fields=_field("name", "Your name", "text", "name", autofocus=True, value=name) +
+        _field("email", "Your email", "email", "username", value=email) +
+        _field("password", f"Choose a password (at least {accounts.MIN_PASSWORD} characters)",
+               autocomplete="new-password") +
+        _field("password2", "Type it again", autocomplete="new-password"))
+
+
+def _password_page(next_path: str = "/", error: str = "", name: str = "", status_code: int = 200) -> HTMLResponse:
+    return _page(
+        title="Choose your password", heading=f"Welcome{', ' + name if name else ''}",
+        intro="Choose your own password - the one you were given only works once.",
+        action="/password", button="Save and continue", next_path=next_path, error=error,
+        status_code=status_code,
+        fields=_field("password", f"New password (at least {accounts.MIN_PASSWORD} characters)",
+                      autocomplete="new-password", autofocus=True) +
+        _field("password2", "Type it again", autocomplete="new-password"),
+        # A way out for someone else at this browser (no other page is open
+        # to them until a password is chosen).
+        note=f'<p class="note">Not {html.escape(name) if name else "you"}? '
+             '<button type="submit" class="link-btn" formaction="/logout" formnovalidate>Sign out</button></p>')
+
+
+def _wants_page(request: Request) -> bool:
+    return request.method == "GET" and "text/html" in request.headers.get("accept", "")
+
+
+def _target(request: Request) -> str:
+    return request.url.path + (f"?{request.url.query}" if request.url.query else "")
+
+
+def _turned_away(request: Request, accounts_on: bool):
+    if _wants_page(request):
+        # A page being opened: show the sign-in form, which comes back here.
+        return _sign_in_page(_target(request), accounts_on=accounts_on)
+    return JSONResponse({"detail": "Not signed in - reload the page and sign in."}, status_code=401)
+
+
+def _who(request: Request) -> tuple[bool, dict | None]:
+    """(whether accounts have started, the account this request is signed in as)."""
+    conn = db.get_connection()
+    try:
+        if not accounts.enabled(conn):
+            return False, None
+        return True, accounts.session_user(conn, request.cookies.get(_SESSION_COOKIE))
+    finally:
+        conn.close()
+
+
 @app.middleware("http")
-async def require_tester_password(request: Request, call_next):
-    """See "Tester password" above. Deliberately no WWW-Authenticate header on
+async def require_sign_in(request: Request, call_next):
+    """See "Signing in" above. Deliberately no WWW-Authenticate header on
     the 401s: it's what makes a browser pop up its own sign-in box, the one
     that didn't show in some browsers - and would also pop up mid-session
     over the app if an API call were turned away."""
-    password = _tester_password()
-    if not password or request.url.path in _OPEN_PATHS or _signed_in(request, password):
+    path = request.url.path
+    accounts_on, user = await run_in_threadpool(_who, request)
+    if not accounts_on:
+        password = _tester_password()
+        if password and path not in _OPEN_PATHS and not _signed_in(request, password):
+            return _turned_away(request, accounts_on=False)
         return await call_next(request)
-    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-        # A page being opened: show the sign-in form, which comes back here.
-        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-        return _sign_in_page(target)
-    return JSONResponse({"detail": "Not signed in - reload the page and sign in."}, status_code=401)
+    if user is None:
+        if path in _OPEN_PATHS:
+            return await call_next(request)
+        return _turned_away(request, accounts_on=True)
+    if user["must_change_password"] and path not in _FIRST_PASSWORD_PATHS:
+        if _wants_page(request):
+            return RedirectResponse("/password?next=" + quote(_safe_next(_target(request)), safe=""),
+                                    status_code=303)
+        return JSONResponse({"detail": "Choose your own password first - reload the page."}, status_code=403)
+    refused = accounts.refusal(user, request.method, path)
+    if refused:
+        return JSONResponse({"detail": refused}, status_code=403)
+    token = accounts.use(user)  # who did what, for everything this request saves
+    try:
+        return await call_next(request)
+    finally:
+        accounts.done(token)
+
+
+def _set_cookie(response, request: Request, name: str, value: str) -> None:
+    # Secure when the browser came in over HTTPS (Caddy or a tunnel in front
+    # of this server says so); plain http only for a local test.
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(name, value, max_age=_AUTH_COOKIE_MAX_AGE, httponly=True, samesite="lax",
+                        secure=https, path="/")
 
 
 @app.get("/login")
 def sign_in_form(next: str = "/"):
+    if _with_conn(accounts.enabled):
+        if accounts.current_user():
+            return RedirectResponse(_safe_next(next), status_code=303)
+        return _sign_in_page(next, status_code=200, accounts_on=True)
     if not _tester_password():
         return RedirectResponse(_safe_next(next), status_code=303)  # nothing to sign in to
     return _sign_in_page(next, status_code=200)
@@ -174,6 +343,19 @@ def sign_in_form(next: str = "/"):
 async def sign_in(request: Request):
     form = await request.form()
     target = _safe_next(form.get("next"))
+    if await run_in_threadpool(_with_conn, accounts.enabled):
+        email = str(form.get("email") or "").strip()
+        user = await run_in_threadpool(_with_conn, accounts.authenticate, email, str(form.get("password") or ""))
+        if not user:
+            await asyncio.sleep(0.5)  # makes guessing slower, without holding up anyone else
+            return _sign_in_page(target, error="That email and password don't match an account.",
+                                 accounts_on=True, email=email)
+        token = await run_in_threadpool(_with_conn, accounts.start_session, user["id"])
+        response = RedirectResponse(
+            "/password?next=" + quote(target, safe="") if user["must_change_password"] else target,
+            status_code=303)
+        _set_cookie(response, request, _SESSION_COOKIE, token)
+        return response
     password = _tester_password()
     if not password:
         return RedirectResponse(target, status_code=303)
@@ -182,12 +364,235 @@ async def sign_in(request: Request):
         await asyncio.sleep(0.5)  # makes guessing slower, without holding up anyone else
         return _sign_in_page(target, error="That password isn't right - try again.")
     response = RedirectResponse(target, status_code=303)
-    # Secure when the browser came in over HTTPS (Caddy or a tunnel in front
-    # of this server says so); plain http only for a local test.
-    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    response.set_cookie(_AUTH_COOKIE, _auth_token(password), max_age=_AUTH_COOKIE_MAX_AGE,
-                        httponly=True, samesite="lax", secure=https, path="/")
+    _set_cookie(response, request, _AUTH_COOKIE, _auth_token(password))
     return response
+
+
+@app.get("/setup")
+def setup_form():
+    if _with_conn(accounts.enabled):
+        return RedirectResponse("/login", status_code=303)
+    if not _web_setup_allowed():
+        return _server_setup_page()
+    return _setup_page()
+
+
+@app.post("/setup")
+async def set_up_accounts(request: Request):
+    """The first account: an admin, who then adds everyone else in the app.
+    Only on an install without a site password - see _web_setup_allowed."""
+    if not _web_setup_allowed():
+        return _server_setup_page(status_code=403)
+    form = await request.form()
+    name, email = str(form.get("name") or ""), str(form.get("email") or "")
+    if str(form.get("password") or "") != str(form.get("password2") or ""):
+        return _setup_page("The two passwords don't match - type them again.", name, email, status_code=400)
+    try:
+        user = await run_in_threadpool(_with_conn, accounts.create_first_admin, name, email,
+                                       str(form.get("password") or ""))
+    except accounts.AccountError as e:
+        if e.status == 409:
+            return RedirectResponse("/login", status_code=303)
+        return _setup_page(str(e), name, email, status_code=e.status)
+    token = await run_in_threadpool(_with_conn, accounts.start_session, user["id"])
+    response = RedirectResponse("/", status_code=303)
+    _set_cookie(response, request, _SESSION_COOKIE, token)
+    response.delete_cookie(_AUTH_COOKIE, path="/")  # the shared password's - no longer what lets anyone in
+    return response
+
+
+@app.get("/password")
+def choose_password_form(next: str = "/"):
+    user = accounts.current_user()
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if not user["must_change_password"]:
+        return RedirectResponse(_safe_next(next), status_code=303)
+    return _password_page(next, name=user["name"])
+
+
+@app.post("/password")
+async def choose_password(request: Request):
+    """Choosing your own password at first sign-in (or after a reset)."""
+    user = accounts.current_user()
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    form = await request.form()
+    target = _safe_next(form.get("next"))
+    if not user["must_change_password"]:
+        # Only the one-time password is swapped here without asking for the
+        # current one; changing a chosen password goes through the app's
+        # Change password (/api/me/password), which does ask.
+        return RedirectResponse(target, status_code=303)
+    new = str(form.get("password") or "")
+    if new != str(form.get("password2") or ""):
+        return _password_page(target, "The two passwords don't match - type them again.", user["name"], 400)
+    try:
+        await run_in_threadpool(_with_conn, accounts.set_own_password, user["id"], new, None,
+                                request.cookies.get(_SESSION_COOKIE))
+    except accounts.AccountError as e:
+        return _password_page(target, str(e), user["name"], e.status)
+    return RedirectResponse(target, status_code=303)
+
+
+@app.post("/logout")
+def sign_out(request: Request):
+    _with_conn(accounts.end_session, request.cookies.get(_SESSION_COOKIE))
+    # The choose-your-password page's "Not you?" posts its form here: back to
+    # the sign-in page. The app's own Sign out (fetch) gets JSON.
+    form_post = request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded")
+    response = RedirectResponse("/login", status_code=303) if form_post else JSONResponse({"signed_out": True})
+    response.delete_cookie(_SESSION_COOKIE, path="/")
+    return response
+
+
+# --- Accounts in the app (see accounts.py): who's signed in, changing your
+# own password, and - for admins - adding people, their roles and resets. ---
+
+def _account(fn, *args, **kwargs):
+    """Runs an accounts function on a fresh connection, its refusals
+    answered as HTTP errors."""
+    try:
+        return _with_conn(fn, *args, **kwargs)
+    except accounts.AccountError as e:
+        raise HTTPException(e.status, str(e))
+
+
+def _require_admin() -> dict:
+    # The sign-in check refuses non-admins already; this also covers a
+    # server with no accounts yet, where it lets every request through.
+    user = accounts.current_user()
+    if not user or not user["is_admin"]:
+        raise HTTPException(403, "Only an admin can manage accounts.")
+    return user
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index_page(request: Request):
+    """The app, telling its script who is signed in (on <body>, so it's there
+    before any of it runs - no inline script, which the page's policy bars).
+    Revalidated on every load like the other frontend files (see
+    add_security_headers), its ETag taken from the page as this person gets
+    it - someone else signing in on the same browser gets theirs."""
+    with open(os.path.join(_FRONTEND_DIR, "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    user = accounts.current_user()
+    if user:
+        attrs = {"data-accounts": "on", "data-role": user["role"], "data-user": json.dumps({
+            "id": user["id"], "name": user["name"], "email": user["email"], "role": user["role"],
+            "is_admin": bool(user["is_admin"])})}
+    else:
+        attrs = {"data-accounts": "off", "data-role": "editor",
+                 # "web": /setup makes the first admin here; "server": the terminal does.
+                 "data-setup": "web" if _web_setup_allowed() else "server"}
+    tag = "<body " + " ".join(f'{k}="{html.escape(v)}"' for k, v in attrs.items()) + ">"
+    page = page.replace("<body>", tag, 1)
+    etag = '"' + hashlib.sha256(page.encode("utf-8")).hexdigest()[:32] + '"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return HTMLResponse(page, headers={"ETag": etag})
+
+
+@app.get("/api/me")
+def who_am_i():
+    user = accounts.current_user()
+    return {"accounts": _with_conn(accounts.enabled), "user": accounts.public(user) if user else None}
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+@app.post("/api/me/password")
+def change_my_password(req: PasswordChange, request: Request):
+    user = accounts.current_user()
+    if not user:
+        raise HTTPException(400, "There are no accounts yet.")
+    _account(accounts.set_own_password, user["id"], req.new_password, req.current_password,
+             request.cookies.get(_SESSION_COOKIE))
+    return {"changed": True}
+
+
+@app.get("/api/editors")
+def list_editors():
+    """Who a book can be sent to for a second review ([] before accounts)."""
+    return _account(accounts.editors) if accounts.current_user() else []
+
+
+class NewUserRequest(BaseModel):
+    name: str
+    email: str
+    role: str = "viewer"
+    is_admin: bool = False
+
+
+class UserChangeRequest(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    is_admin: bool | None = None
+    disabled: bool | None = None
+
+
+@app.get("/api/users")
+def list_users():
+    _require_admin()
+    return _account(accounts.list_users)
+
+
+@app.post("/api/users")
+def add_user(req: NewUserRequest):
+    """A new account, and the one-time password to pass on (shown once)."""
+    admin = _require_admin()
+    user, temporary = _account(accounts.create_user, req.name, req.email, req.role, req.is_admin, admin["id"])
+    return {"user": user, "temporary_password": temporary}
+
+
+@app.patch("/api/users/{user_id}")
+def change_user(user_id: int, req: UserChangeRequest):
+    admin = _require_admin()
+    before = _account(accounts.get_user, user_id)
+    after = _account(accounts.update_user, admin["id"], user_id, req.name, req.role, req.is_admin, req.disabled)
+    if before and not after["disabled"] and (before["role"], bool(before["is_admin"])) != (after["role"], after["is_admin"]):
+        role = "an editor" if after["role"] == "editor" else "a viewer"
+        _with_conn(_notify_and_commit, user_id, "role_changed",
+                   f"{admin['name']} made you {role}{' and an admin' if after['is_admin'] else ''} - reload AjanDB "
+                   "to see what's changed.", admin["id"])
+    return after
+
+
+def _notify_and_commit(conn, user_id, kind, message, actor_id):
+    notifications.notify(conn, user_id, kind, message, actor_id=actor_id)
+    conn.commit()
+
+
+@app.get("/api/notifications")
+def list_notifications():
+    """The bell in the header: the signed-in person's notifications (none
+    before accounts)."""
+    user = accounts.current_user()
+    if not user:
+        return {"unread": 0, "items": []}
+    return _with_conn(notifications.for_user, user["id"])
+
+
+class NotificationsRead(BaseModel):
+    ids: list[int] | None = None  # None: every one
+
+
+@app.post("/api/notifications/read")
+def read_notifications(req: NotificationsRead):
+    user = accounts.current_user()
+    if not user:
+        return {"marked": 0}
+    return {"marked": _with_conn(notifications.mark_read, user["id"], req.ids)}
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def reset_user_password(user_id: int):
+    _require_admin()
+    return {"temporary_password": _account(accounts.reset_password, user_id)}
 
 
 # A second line of defence behind the frontend's escaping (see
@@ -425,11 +830,14 @@ _job_logs: dict[str, list[str]] = {}
 
 
 def _set_job(job_id: str, **fields):
+    if "detail" in fields:
+        fields["detail"] = redact_keys(fields["detail"])  # a provider's error can quote part of a key
     with _jobs_lock:
         _jobs[job_id] = fields
 
 
 def _upload_log(job_id: str, message: str):
+    message = redact_keys(message)
     print(f"[upload {job_id[:8]}] {message}", flush=True)
     with _jobs_lock:
         _job_logs.setdefault(job_id, []).append(message)
@@ -508,7 +916,8 @@ def _run_upload_job_steps(job_id: str, tmp_path: str, filename: str, ext: str,
     source_type = ext.lstrip(".")
     conn = db.get_connection()  # own connection - sqlite3 connections aren't shared across threads
     try:
-        chunk_ids = db.insert_chunks(conn, filename, source_type, resolved_category, chunks)
+        chunk_ids = db.insert_chunks(conn, filename, source_type, resolved_category, chunks,
+                                     added_by=accounts.current_user_id())
     finally:
         conn.close()
 
@@ -573,8 +982,9 @@ async def upload(
     job_id = uuid.uuid4().hex
     _set_job(job_id, status="processing")
     threading.Thread(
-        target=_run_upload_job,
-        args=(job_id, tmp_path, file.filename, ext, engine, provider, model,
+        # Run in this request's context, so the job knows who started it.
+        target=contextvars.copy_context().run,
+        args=(_run_upload_job, job_id, tmp_path, file.filename, ext, engine, provider, model,
               category, anthropic_api_key, openai_api_key, dpi, xai_api_key),
         daemon=True,
     ).start()
@@ -832,12 +1242,14 @@ def update_document(doc_id: int, req: UpdateDocumentRequest):
         # The check and the save in one go: a save landing in between (the
         # second reviewer's, say) would otherwise be overwritten unseen.
         with db.write_lock(conn):
-            if req.base_markdown is not None:
-                current = db.get_document(conn, doc_id)
-                if current and not db.same_text(current["markdown"], req.base_markdown):
-                    raise HTTPException(409, f"Someone else changed page {current['page_number']} since you "
-                                             "opened it - reload it to see their version.")
-            updated = db.update_document(conn, doc_id, req.markdown, req.needs_review, commit=False)
+            current = db.get_document(conn, doc_id)
+            if current and req.base_markdown is not None and not db.same_text(current["markdown"], req.base_markdown):
+                raise HTTPException(409, f"Someone else changed page {current['page_number']} since you "
+                                         "opened it - reload it to see their version.")
+            # Recorded as a correction by whoever saved it - when the text changed.
+            changed = bool(current) and not db.same_text(current["markdown"], req.markdown)
+            updated = db.update_document(conn, doc_id, req.markdown, req.needs_review, commit=False,
+                                         edited=changed, edited_by=accounts.current_user_id())
     finally:
         conn.close()
     if not updated:
@@ -863,13 +1275,32 @@ def list_books():
         books = db.list_books(conn)
         second = {book: second_review.summary(conn, request)
                   for book, request in second_review.latest_by_book(conn).items()}
+        names = accounts.names(conn)
+        reviewers = db.book_reviewers(conn)
     finally:
         conn.close()
+    open_now = review.reviewing_now()
     for book in books:
-        book["resumable"] = sources.exists(book["source_filename"], book["total_pages"])
-        book["has_original"] = originals.exists(book["source_filename"], book["total_pages"])
+        identity = (book["source_filename"], book["total_pages"])
+        book["resumable"] = sources.exists(*identity)
+        book["has_original"] = originals.exists(*identity)
         # Its latest second review (see second_review.py), or None.
-        book["second_review"] = second.get((book["source_filename"], book["total_pages"]))
+        book["second_review"] = second.get(identity)
+        # Who (accounts - see accounts.py): who reviewed its pages, most
+        # pages first; who has its review open right now, or left it
+        # unfinished; who marked it ready for publish.
+        people = reviewers.get(identity, [])
+        book["reviewed_by"] = [names[p["user_id"]] for p in people if p["user_id"] in names]
+        book["last_reviewed_at"] = max((p["last_at"] for p in people if p["last_at"]), default=None)
+        book["reviewing_now"] = names.get(open_now.get(identity))
+        try:
+            paused = sources.load(*identity) if book["resumable"] and not book["reviewing_now"] else None
+        except (OSError, ValueError):
+            # Its settings mid-rewrite (an approve elsewhere) or damaged: only
+            # the name is missed, not the whole library.
+            paused = None
+        book["review_paused_by"] = names.get(paused[1].get("user_id")) if paused else None
+        book["ready_by_name"] = names.get(book.get("ready_by"))
     return books
 
 
@@ -883,6 +1314,10 @@ def get_book(book_id: int):
             request = second_review.latest(conn, *identity)
             second = second_review.summary(conn, request) if request else None
             comments = second_review.comments_for_book(conn, *identity)
+            names = accounts.names(conn)
+            for chunk in chunks:  # who saved, reviewed and last corrected each page (accounts)
+                for field in ("added_by", "reviewed_by", "edited_by"):
+                    chunk[f"{field}_name"] = names.get(chunk.get(field))
     finally:
         conn.close()
     if not chunks:
@@ -941,7 +1376,7 @@ def set_book_ready_for_publish(book_id: int, req: ReadyForPublishRequest):
         blocked = second_review.blocker(conn, *identity) if req.ready else None
         if blocked:
             raise HTTPException(409, blocked)
-        db.set_ready_for_publish(conn, identity[0], identity[1], req.ready)
+        db.set_ready_for_publish(conn, identity[0], identity[1], req.ready, user_id=accounts.current_user_id())
     finally:
         conn.close()
     return {"ready_for_publish": req.ready}
@@ -996,7 +1431,8 @@ def delete_book_label(book_id: int, key: str):
 class SecondReviewCreate(BaseModel):
     source_filename: str
     total_pages: int
-    reviewer_email: str
+    reviewer_email: str = ""
+    reviewer_user_id: int | None = None  # with accounts: which editor (see second_review.request)
     requested_by: str = ""
     note: str = ""
 
@@ -1035,7 +1471,7 @@ def request_second_review(req: SecondReviewCreate):
         raise HTTPException(409, "Finish reviewing it page by page first - it's still under "
                                  "Unfinished reviews.")
     return _second_review(second_review.request, req.source_filename, req.total_pages,
-                          req.reviewer_email, req.requested_by, req.note)
+                          req.reviewer_email, req.requested_by, req.note, req.reviewer_user_id)
 
 
 @app.get("/api/second-reviews")
@@ -1100,14 +1536,28 @@ def _resume_review(source_filename: str, total_pages: int, req: ResumeReviewRequ
     if loaded is not None and loaded[1].get("engine") == "vision":  # Classical OCR needs no key
         api_key = _resolve_client_key(loaded[1].get("provider"), req.anthropic_api_key,
                                       req.openai_api_key, req.xai_api_key)
+    had_it = review.open_by(source_filename, total_pages)
     try:
-        return review.resume(source_filename, total_pages, api_key=api_key)
+        resumed = review.resume(source_filename, total_pages, api_key=api_key)
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except RuntimeError as e:
         raise HTTPException(503, str(e))
     except Exception as e:
         raise HTTPException(422, f"Failed to convert the next page: {e}")
+    actor = accounts.current_user()
+    if actor and had_it:
+        conn = db.get_connection()
+        try:
+            for user_id in had_it:
+                notifications.notify(conn, user_id, "review_taken_over",
+                                     f"{actor['name']} took over the review of {source_filename} - it was open "
+                                     "on your screen. The pages you approved are saved.",
+                                     actor_id=actor["id"], book=(source_filename, total_pages))
+            conn.commit()
+        finally:
+            conn.close()
+    return resumed
 
 
 @app.post("/api/books/{book_id}/resume")
@@ -1141,6 +1591,7 @@ def list_unfinished_reviews():
     conn = db.get_connection()
     try:
         books = {(b["source_filename"], b["total_pages"]): b for b in db.list_books(conn)}
+        names = accounts.names(conn)
     finally:
         conn.close()
     unfinished = []
@@ -1154,6 +1605,9 @@ def list_unfinished_reviews():
             # Still open in some window (or left behind by a reload): Resume
             # takes it over here (see review.end_open_sessions).
             "open_now": identity in open_now,
+            # Who has it open right now, or worked on it last (accounts).
+            "open_by": next((names[u] for u in review.open_by(*identity) if u in names), None),
+            "user_name": names.get(entry.get("user_id")),
             "pages_saved": book["pages_stored"] if book else 0,
             # A review started without picking a model reads with the provider's default.
             "model_name": models.display_name(provider, entry.get("model") or models.DEFAULT_MODEL_BY_PROVIDER.get(provider))
@@ -1371,6 +1825,7 @@ def search(q: str):
 # same tunnel-timeout problem uploads once hit.
 
 def _content_log(job_id: str, message: str):
+    message = redact_keys(message)
     print(f"[generate {job_id[:8]}] {message}", flush=True)
     with _jobs_lock:
         _job_logs.setdefault(job_id, []).append(message)
@@ -1464,6 +1919,7 @@ def content_generation_status(job_id: str):
 # pages while the rest are still running.
 
 def _qna_log(job_id: str, message: str):
+    message = redact_keys(message)
     print(f"[qna {job_id[:8]}] {message}", flush=True)
     with _jobs_lock:
         _job_logs.setdefault(job_id, []).append(message)
@@ -1658,7 +2114,8 @@ def qna_update_page(page_id: int, req: QnAPageUpdateRequest):
     conn = db.get_connection()
     try:
         try:
-            updated = db.update_qna_page(conn, page_id, req.text, req.clean, req.fixes, req.notes, req.status)
+            updated = db.update_qna_page(conn, page_id, req.text, req.clean, req.fixes, req.notes, req.status,
+                                         user_id=accounts.current_user_id())
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not updated:

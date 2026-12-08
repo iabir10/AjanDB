@@ -13,12 +13,29 @@ them searchable, with a focus on bilingual English/Thai content.
 - Exports a finished book (reviewed, marked ready for publish) as a Word document.
 - Lets you review and correct a page before it's saved — low-confidence text and Thai
   spelling mistakes highlighted inline, with read-aloud and an opt-in second-model check.
-- **Second review**: a finished book can be sent to someone else to double-check before
-  it's final. You type their email and the app writes the email in your own mail app (it
-  sends none itself), or you copy the link. They check each page against its scan, fix small
-  things, comment on bigger ones, then approve the book or send it back. Until it's approved,
-  it can't be marked ready for publish or exported as the final Word file. There are no user
-  accounts: everyone signs in with the one site password, so names and emails are as typed.
+- **User accounts**: everyone signs in as themselves, as an **editor** (can do everything)
+  or a **viewer** (searches, reads and exports the library, and uses Data Generation, but
+  changes nothing). Admins add people and get a one-time password to pass on; each person
+  then chooses their own. The library shows who reviewed each book and page, who is
+  reviewing it right now, who corrected a page and who marked a book ready. API keys stay
+  in each person's browser, kept per account there, and are never stored on the server.
+  Until the first account is made, the app works as before: open, or behind the one shared
+  site password. On a server (one with a site password) the first admin is made from the
+  server's terminal, so nobody who only knows the site password can claim it:
+  `cd ~/AjanDB && docker compose exec -w /app/webapp ajandb python -m backend.make_admin "Your Name" you@example.com`
+  prints a one-time password to sign in with. The same command gets an admin back in after a
+  forgotten password. On your own computer (no site password), the **Set up accounts** link at
+  the top right does it.
+- **Notifications**: the bell, top right, tells people when a book is sent to them to check,
+  when theirs is approved or sent back, and when a review of theirs is taken over. There's an
+  unread count in the tab title, and optional desktop alerts while AjanDB is open in a tab. The
+  app sends no email.
+- **Second review**: a finished book can be sent to another editor to double-check before
+  it's final. The app writes the email in your own mail app (it sends none itself), or you
+  copy the link. The second reviewer checks each page against its scan, fixes small things,
+  comments on bigger ones, then approves the book or sends it back. Until it's approved, it
+  can't be marked ready for publish or exported as the final Word file. Only that reviewer,
+  or an admin, can check it.
 - Synthesises a new book from stored content matching a topic, via Claude, GPT or Grok.
 - **QnA**: transcribes handwritten question slips (Thai/English) with the model you pick
   (Claude, GPT or Grok), then lets you check each page against its scan, mark it done, and

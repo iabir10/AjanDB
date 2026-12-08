@@ -548,7 +548,7 @@ function secondReviewOpen(review) {
 function secondReviewBadgeHtml(review) {
   if (!review) return "";
   if (review.status === "waiting") {
-    return `<span class="badge badge-info" title="Sent to ${escapeHtml(review.reviewer_email)} - ` +
+    return `<span class="badge badge-info" title="Sent to ${escapeHtml(review.reviewer_name || review.reviewer_email)} - ` +
       `publishing waits for their approval">Second review: waiting</span>`;
   }
   if (review.status === "sent_back") {
@@ -564,11 +564,44 @@ function secondReviewBadgeHtml(review) {
 
 // Why a book's second review blocks publishing it, or "".
 function secondReviewBlocker(review) {
-  if (review && review.status === "waiting") return `Waiting for the second review by ${review.reviewer_email}.`;
+  if (review && review.status === "waiting") {
+    return `Waiting for the second review by ${review.reviewer_name || review.reviewer_email}.`;
+  }
   if (review && review.status === "sent_back") {
     return "The second reviewer sent it back - fix the commented pages and send it again.";
   }
   return "";
+}
+
+// --- Who did what (user accounts - see backend/accounts.py). Work from
+// before accounts has no names, and shows none. ---
+
+// "Reviewed by Malee", "Reviewed by Malee, Somchai and 2 others" - who
+// reviewed a book's pages, most pages first - or "".
+function reviewersText(names) {
+  const list = (names || []).filter(Boolean);
+  if (!list.length) return "";
+  const rest = list.length - 2;
+  return `Reviewed by ${list.slice(0, 2).join(", ")}${rest > 0 ? ` and ${plural(rest, "other")}` : ""}`;
+}
+
+// What a page says about who: who approved it in a review (or, if it went
+// in without one, who added it), and who last corrected it since.
+// `formatDate` turns a stored date into how the page shows dates.
+function pageWho(chunk, formatDate = (iso) => iso) {
+  const when = (iso) => (iso ? ` · ${formatDate(iso)}` : "");
+  const parts = [];
+  if (chunk.reviewed_by_name) parts.push(`Reviewed by ${chunk.reviewed_by_name}${when(chunk.reviewed_at)}`);
+  else if (chunk.added_by_name) parts.push(`Added by ${chunk.added_by_name}`);
+  if (chunk.edited_by_name) parts.push(`Corrected by ${chunk.edited_by_name}${when(chunk.edited_at)}`);
+  return parts;
+}
+
+// An account's role as the app says it: "Editor · admin", "Viewer".
+function roleText(user) {
+  if (!user) return "";
+  const role = user.role === "viewer" ? "Viewer" : "Editor";
+  return user.is_admin ? `${role} · admin` : role;
 }
 
 if (typeof module !== "undefined" && module.exports) {
@@ -582,5 +615,6 @@ if (typeof module !== "undefined" && module.exports) {
     bookMatches, bookStatusCounts, sortBooks,
     secondReviewLink, secondReviewTokenFrom, emailIn, mailtoLink, noteForEmail, secondReviewEmail, secondReviewDecisionEmail,
     secondReviewOpen, secondReviewBadgeHtml, secondReviewBlocker,
+    reviewersText, pageWho, roleText,
   };
 }

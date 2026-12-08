@@ -491,3 +491,21 @@ def test_documents_from_before_the_picker_are_read_by_claude_opus(tmp_path):
     conn = db.get_connection(str(tmp_path / "t.sqlite3"))
     document_id = db.create_qna_document(conn, "old.pdf", 1)  # no provider/model, as before
     assert qna.document_reader(db.get_qna_document(conn, document_id)) == ("anthropic", "claude-opus-5-5")
+
+
+def test_a_failed_page_keeps_its_error_with_any_api_key_masked(tmp_path, monkeypatch):
+    """The error is kept in the database and shown to everyone - a provider's
+    message can quote part of the key, which never goes in it."""
+    def failing(full_page, crop, api_key, model=None):
+        raise RuntimeError("Error code: 401 - Incorrect API key provided: sk-proj-abcdef123456SECRETPART")
+
+    monkeypatch.setattr(qna, "_call_claude", failing)
+    client = _client(tmp_path, monkeypatch)
+    started = _upload(client, pages=1)
+    _wait(client, started["job_id"])
+    conn = db.get_connection()
+    try:
+        error = conn.execute("SELECT error FROM qna_pages").fetchone()[0]
+    finally:
+        conn.close()
+    assert "SECRETPART" not in error and error.startswith("Error code: 401 - Incorrect API key provided: sk-pro…")

@@ -42,6 +42,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import db, models, responses_api
+from .redact import redact_keys
 
 QNA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "qna")
 
@@ -336,7 +337,9 @@ def transcribe_document(document_id: int, api_key: str | None, log=print) -> tup
         except (anthropic.APIError, openai.OpenAIError, RuntimeError, ValueError) as e:
             # OpenAIError also covers the SDK's own parse errors (an answer cut
             # off or filtered); ValueError, one that didn't match PageTranscription.
-            db.set_qna_page_error(conn, document_id, page_number, str(e))
+            # Kept in the database and shown to everyone: a provider's error
+            # can quote part of the key (see redact.py).
+            db.set_qna_page_error(conn, document_id, page_number, redact_keys(str(e)))
             log(f"Page {page_number}: FAILED - {e}")
             return False
         finally:

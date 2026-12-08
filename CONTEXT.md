@@ -128,6 +128,51 @@ conversion succeeds, before the temp upload file is unlinked) and `review.start(
 total_pages)` - handles both a multi-batch upload and a plain re-upload calling it more than
 once. `scripts/chunked_upload.py` never calls it (see "Managing stored books" below).
 
+**User accounts** (`webapp/backend/accounts.py`, added 2026-12-08, at Jip's request to show who
+is reviewing or reviewed each document): everyone signs in with their own email and password.
+There are two roles. An **editor** can do everything. A **viewer** can search, read and export
+the library and use Data Generation with their own API key; `accounts.refusal()`, asked by
+main.py's `require_sign_in` before every request, refuses them anything else that writes. An
+**admin** is an editor who also manages accounts (`/api/users`). There's no sign-up and no
+email: an admin adds someone and gets a one-time password (`temporary_password()`) to pass on,
+and the person must choose their own (`/password`) before anything else works. A forgotten
+password is an admin's reset; turning an account off signs it out everywhere, and the last
+admin can't be removed. Passwords are scrypt hashes (`hashlib`, no new dependency); a session
+cookie (`ajandb_session`) holds a random token whose SHA-256 is all `user_sessions` keeps.
+Accounts start when the first is made. On a server with a site password (`AJANDB_PASSWORD`),
+the website never makes it, because every tester knows that password and could claim admin. Whoever
+runs the server makes it with `python -m backend.make_admin "Name" email` (`make_admin.py`, run
+inside the container with `-w /app/webapp`). That prints a one-time password, and the same command
+recovers a locked-out admin. `/setup` there only shows that command. Without a site password (your
+own computer), `/setup` makes the first admin from the website. Before any account exists, the app
+is exactly as it was: open, or behind the shared password. main.py serves `index.html` itself, putting who's signed
+in on `<body data-accounts data-role data-user>`, so `app.js` knows before it runs (the page's
+CSP bars inline scripts). **Who did what**: `documents` gained `added_by`, `reviewed_by`/
+`reviewed_at` (approved in a page-by-page review) and `edited_by`/`edited_at` (corrected
+since); `book_flags` gained `ready_by`/`ready_at`, and `qna_pages` gained `reviewed_by`. Review
+sessions record who has them open (`review.reviewing_now()`), and their resumable settings
+record who worked on them last. Work from before accounts has no names and shows none. The
+request's user is a context variable (`accounts.current_user()`); the upload job's thread runs
+in the request's copied context, so it knows who started it. **API keys** never touch the
+server's storage. They stay in each browser, stored per account (`keyStorageName` in app.js).
+Keys saved before accounts go to whoever signs in first on that browser. `redact.py` masks
+anything key-like in logs and job errors, since a provider's "invalid key" message can quote
+part of one.
+
+**Notifications** (`webapp/backend/notifications.py`, added 2026-12-08): since the app sends no
+email, the bell in the header is where people hear of what concerns them. The second reviewer
+hears when a book is sent to them, or sent again; the sender hears when it's approved, sent
+back or cancelled by an admin. Someone hears when their review is taken over by a resume
+(`review.open_by`), or when an admin changes their role. There are none before accounts, and
+never about your own doing. `notify()` writes inside the caller's transaction, so a
+notification goes in with its change or not at all. The browser polls `/api/notifications`
+every minute and when the tab comes back into view; there's no push. New ones show as a toast
+and in the tab title, and, if the person turned them on, as desktop alerts (the browser's
+Notification API) while an AjanDB tab is open. Read ones are cleared after 90 days. Also:
+"being reviewed now" counts only a review session used in the last 30 minutes
+(`review.ACTIVE_WINDOW_SECONDS`); an older one, most likely a closed browser, shows as
+unfinished instead.
+
 **Second review** (`webapp/backend/second_review.py`, added 2026-12-06): a finished book
 sent to someone else to double-check before it counts as final. Reviewer 1's pages are
 saved as usual (nothing held back), and the request is a row in `second_reviews` keyed by
@@ -146,10 +191,12 @@ request; a test races four. `sent_at` is when the current round went out. The ch
 the review screen in a "check mode" (`openCheck` in app.js), with scans drawn from
 `originals.py`. A check doesn't open over a review session or while a plain upload is still
 converting (`uploadConverting`); a refusal meaning the request is over (decided or cancelled
-elsewhere, or the book deleted) ends the check with the reason (`checkGone`). There are no
-user accounts and no email sending: the link
-`/?second-review=<token>` survives the sign-in page, the sender's own mail app gets a
-ready-written `mailto:`, and names and emails are as typed. Saves of a page's text carry the
+elsewhere, or the book deleted) ends the check with the reason (`checkGone`). With accounts,
+the second reviewer is picked from the editors (not yourself), the sender is whoever is
+signed in, and only the reviewer or an admin can check and decide (`_check_refusal`). Only
+the sender or an admin can cancel. Before accounts, names and emails are as typed. The app
+sends no email either way: the link `/?second-review=<token>` survives the sign-in page, and
+the sender's own mail app gets a ready-written `mailto:`. Saves of a page's text carry the
 text the editor opened with (`base_markdown`), so two people editing the same page get "Someone else
 changed page N" instead of silently overwriting each other (`db.same_text`, also on
 `PUT /api/documents/{id}`, whose check and write share `db.write_lock` so two saves racing

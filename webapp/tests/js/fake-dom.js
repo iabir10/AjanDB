@@ -69,7 +69,9 @@ function makeElement(tag = "div", id = "") {
 // "METHOD /path" (or "/path" for GET) to a function(body) returning
 // {status, json} or just the JSON value; unmatched requests answer 404.
 // `storedItems` pre-fills localStorage, as if from an earlier visit.
-function loadApp(routes = {}, { storedItems = {} } = {}) {
+// `bodyData`: what the server puts on <body> - who's signed in (see
+// index_page in backend/main.py); none, as before accounts, by default.
+function loadApp(routes = {}, { storedItems = {}, bodyData = {} } = {}) {
   const byId = new Map();
   const bySelector = new Map();
   const windowListeners = {};
@@ -89,7 +91,7 @@ function loadApp(routes = {}, { storedItems = {} } = {}) {
     createElement: (tag) => makeElement(tag),
     addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn); },
     removeEventListener() {},
-    body: makeElement("body"),
+    body: Object.assign(makeElement("body"), { dataset: { ...bodyData } }),
   };
 
   async function fetch(url, options = {}) {

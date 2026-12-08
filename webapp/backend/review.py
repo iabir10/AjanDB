@@ -44,7 +44,8 @@ import threading
 import time
 import uuid
 
-from . import book_identity, categorize, convert, db, ensemble_verify, originals, sources, spellcheck
+from . import accounts, book_identity, categorize, convert, db, ensemble_verify, originals, sources, spellcheck
+from .redact import redact_keys
 from pipeline import vision_ocr  # noqa: E402 - importable once convert has put the pipeline on sys.path
 
 _sessions: dict[str, dict] = {}
@@ -56,8 +57,14 @@ def _log(session: dict, message: str):
     every review.py response includes that log so the frontend can render a
     running "converting / ready for review / saved" console instead of just
     a single current-status line."""
+    message = redact_keys(message)  # a provider's error can quote part of a key
     print(f"[review {session['session_id'][:8]}] {message}", flush=True)
     session["log"].append(message)
+
+
+# A session no one has touched for this long is taken as left behind (a
+# closed browser) rather than being worked on - see reviewing_now().
+ACTIVE_WINDOW_SECONDS = 30 * 60
 
 
 def _get_session(session_id: str) -> dict:
@@ -65,6 +72,7 @@ def _get_session(session_id: str) -> dict:
         session = _sessions.get(session_id)
     if not session:
         raise KeyError(session_id)
+    session["active_at"] = time.time()  # every action on it comes through here
     return session
 
 
@@ -81,6 +89,25 @@ def _locked(session_id: str):
             if _sessions.get(session_id) is not session:
                 raise KeyError(session_id)
         yield session
+
+
+def reviewing_now() -> dict[tuple[str, int], int]:
+    """Who is working on each book's review right now: {(source_filename,
+    total_pages): user id}. A session idle for ACTIVE_WINDOW_SECONDS - most
+    likely a closed browser - doesn't count (the book shows as left
+    unfinished instead); nor do sessions opened before accounts."""
+    since = time.time() - ACTIVE_WINDOW_SECONDS
+    with _lock:
+        return {(s["filename"], s["total_pages"]): s["user_id"] for s in _sessions.values()
+                if s.get("user_id") and s.get("active_at", 0) >= since}
+
+
+def open_by(source_filename: str, total_pages: int) -> set[int]:
+    """Everyone with a session open on this book, however long idle - whose
+    review a resume takes over."""
+    with _lock:
+        return {s["user_id"] for s in _sessions.values()
+                if s["filename"] == source_filename and s["total_pages"] == total_pages and s.get("user_id")}
 
 
 def open_books() -> set[tuple[str, int]]:
@@ -583,6 +610,8 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
         "saved_chunk_ids": [],
         "log": [],
         "lock": threading.Lock(),  # see _locked
+        "user_id": accounts.current_user_id(),  # who has it open (None before accounts)
+        "active_at": time.time(),
     }
     if filename != uploaded_name:
         _log(session, f"A different file named {uploaded_name} with the same page count is already "
@@ -640,6 +669,8 @@ def _resume_settings(session: dict, next_index: int) -> dict:
         "ensemble_verify": session["ensemble_verify"],
         "dpi": session["dpi"],
         "next_index": next_index,
+        # Who worked on it last - an account id, never anything secret.
+        "user_id": session.get("user_id"),
     }
 
 
@@ -711,11 +742,13 @@ def approve(session_id: str, markdown: str = None, needs_review: bool = None) ->
                 chunk["markdown"], provider=session["provider"], model=session["model"],
                 api_key=session["api_key"]) or "Uncategorized"
 
+        # Approved by whoever pressed Approve - they're the page's reviewer.
+        session["user_id"] = accounts.current_user_id() or session.get("user_id")
         conn = db.get_connection()
         try:
             ids = db.insert_chunks(
                 conn, session["filename"], "pdf", session["category"], [chunk],
-                total_pages=session["total_pages"])
+                total_pages=session["total_pages"], added_by=session["user_id"], reviewed=True)
         finally:
             conn.close()
         session["saved_chunk_ids"].extend(ids)
@@ -911,6 +944,8 @@ def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
         "saved_chunk_ids": [],
         "log": [],
         "lock": threading.Lock(),  # see _locked
+        "user_id": accounts.current_user_id(),  # who has it open (None before accounts)
+        "active_at": time.time(),
     }
     next_index = settings.get("next_index", 0)
     _log(session, f"Resuming: {source_filename} from page {next_index + 1}/{total_pages} "
