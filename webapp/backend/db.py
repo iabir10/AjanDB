@@ -19,6 +19,7 @@ import hashlib
 import html
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 DEFAULT_DB_PATH = os.path.join(
@@ -124,12 +125,52 @@ def init_db(conn: sqlite3.Connection):
             reviewed_at TEXT,
             UNIQUE (document_id, page_number)
         );
+
+        -- A book sent to a second reviewer to double-check (see
+        -- second_review.py): one row per request, the book's latest one
+        -- being its current state. Keyed like every book table.
+        CREATE TABLE IF NOT EXISTS second_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_filename TEXT NOT NULL,
+            total_pages INTEGER NOT NULL,
+            token TEXT NOT NULL UNIQUE,
+            reviewer_email TEXT NOT NULL,
+            requested_by TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'waiting',
+            round INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            sent_at TEXT,
+            updated_at TEXT NOT NULL,
+            decided_by TEXT NOT NULL DEFAULT '',
+            decision_note TEXT NOT NULL DEFAULT '',
+            decided_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS second_reviews_book ON second_reviews
+            (source_filename, total_pages, id);
+
+        -- The second reviewer's progress through a request's pages. A tick
+        -- holds for the text it was given to (checked_hash).
+        CREATE TABLE IF NOT EXISTS second_review_pages (
+            review_id INTEGER NOT NULL,
+            page_number INTEGER NOT NULL,
+            checked INTEGER NOT NULL DEFAULT 0,
+            checked_hash TEXT NOT NULL DEFAULT '',
+            comment TEXT NOT NULL DEFAULT '',
+            previous_comment TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (review_id, page_number)
+        );
         """
     )
     # Added after the first release: which provider/model reads a QnA
     # document's slips (NULL on older documents = Claude Opus 5.5, the only
     # model QnA used before it had a picker).
     _add_missing_columns(conn, "qna_documents", {"provider": "TEXT", "model": "TEXT"})
+    # Second review (2026-12-06), for a database whose tables were made before
+    # these two columns were.
+    _add_missing_columns(conn, "second_reviews", {"sent_at": "TEXT"})
+    _add_missing_columns(conn, "second_review_pages", {"checked_hash": "TEXT NOT NULL DEFAULT ''"})
     conn.commit()
 
 
@@ -266,7 +307,8 @@ def get_document(conn: sqlite3.Connection, doc_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_review: bool) -> bool:
+def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_review: bool,
+                    commit: bool = True) -> bool:
     """Overwrites one saved page's markdown and needs_review flag in place -
     for correcting a page from the Data Search tab after it's already been
     saved (a typo noticed later, or a "needs review" page that's now been
@@ -275,12 +317,14 @@ def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_
     there's only ever one row for this exact page to correct, so an
     in-place UPDATE is simpler than inserting another superseding row.
     The documents_au trigger keeps the FTS index in sync automatically.
-    Returns False if doc_id doesn't exist."""
+    Returns False if doc_id doesn't exist. `commit=False` leaves it to a
+    caller's own transaction (second_review.py)."""
     cur = conn.execute(
         "UPDATE documents SET markdown = ?, needs_review = ? WHERE id = ?",
         (markdown, int(bool(needs_review)), doc_id),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 
@@ -392,7 +436,7 @@ def get_book_identity(conn: sqlite3.Connection, book_id: int) -> tuple[str, int]
 
 
 def set_ready_for_publish(conn: sqlite3.Connection, source_filename: str,
-                           total_pages: int, ready: bool) -> None:
+                           total_pages: int, ready: bool, commit: bool = True) -> None:
     conn.execute(
         """
         INSERT INTO book_flags (source_filename, total_pages, ready_for_publish)
@@ -402,7 +446,8 @@ def set_ready_for_publish(conn: sqlite3.Connection, source_filename: str,
         """,
         (source_filename, total_pages, int(bool(ready))),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def get_ready_for_publish(conn: sqlite3.Connection, source_filename: str, total_pages: int) -> bool:
@@ -475,6 +520,15 @@ def delete_book(conn: sqlite3.Connection, book_id: int) -> int:
         "DELETE FROM book_labels WHERE source_filename = ? AND total_pages = ?",
         (source_filename, total_pages),
     )
+    conn.execute(  # its second reviews: their page progress, then the requests
+        """DELETE FROM second_review_pages WHERE review_id IN (
+               SELECT id FROM second_reviews WHERE source_filename = ? AND total_pages = ?)""",
+        (source_filename, total_pages),
+    )
+    conn.execute(
+        "DELETE FROM second_reviews WHERE source_filename = ? AND total_pages = ?",
+        (source_filename, total_pages),
+    )
     deleted = cur.rowcount
     conn.execute(  # frees the name for whatever file is uploaded under it next
         "DELETE FROM book_sources WHERE source_filename = ? AND total_pages = ?",
@@ -493,7 +547,12 @@ def get_book_chunks(conn: sqlite3.Connection, book_id: int) -> list[dict] | None
     identity = get_book_identity(conn, book_id)
     if not identity:
         return None
-    source_filename, total_pages = identity
+    return get_book_pages(conn, *identity)
+
+
+def get_book_pages(conn: sqlite3.Connection, source_filename: str, total_pages: int) -> list[dict]:
+    """The current row of each stored page of the book (source_filename,
+    total_pages) identifies, by page number - [] when it has none."""
     rows = conn.execute(
         _LATEST_PER_PAGE_CTE
         + """
@@ -504,6 +563,30 @@ def get_book_chunks(conn: sqlite3.Connection, book_id: int) -> list[dict] | None
         (source_filename, total_pages),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+@contextmanager
+def write_lock(conn: sqlite3.Connection):
+    """A check and the writes it allows, as one transaction nobody else can
+    write in meanwhile (BEGIN IMMEDIATE: another writer waits its turn). For
+    saves that must not overwrite what someone else saved a moment earlier -
+    see second_review.py and main.py's page save."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def same_text(a: str, b: str) -> bool:
+    """Whether two versions of a page's text are the same, line endings
+    aside (a browser's text box gives back \\n where \\r\\n went in) - how a
+    save tells whether someone else changed the page since it was opened."""
+    return (a or "").replace("\r\n", "\n") == (b or "").replace("\r\n", "\n")
 
 
 def get_saved_page_before(conn: sqlite3.Connection, source_filename: str, total_pages: int,

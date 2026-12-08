@@ -128,6 +128,33 @@ conversion succeeds, before the temp upload file is unlinked) and `review.start(
 total_pages)` - handles both a multi-batch upload and a plain re-upload calling it more than
 once. `scripts/chunked_upload.py` never calls it (see "Managing stored books" below).
 
+**Second review** (`webapp/backend/second_review.py`, added 2026-12-06): a finished book
+sent to someone else to double-check before it counts as final. Reviewer 1's pages are
+saved as usual (nothing held back), and the request is a row in `second_reviews` keyed by
+`(source_filename, total_pages)`. The second reviewer's per-page progress (checked, and a
+comment, plus last round's comment) is in `second_review_pages`. A book's state is its
+latest request's status: `waiting`, `sent_back`, `approved` or `cancelled`. While a request
+is `waiting` or `sent_back`, `blocker()` stops Ready for publish and the final Word export,
+on the server as well as in the UI. Sending back flags each commented page "needs review"
+and unticks it; sending again reuses the same row and token in a new round. A tick holds
+only for the text it was given to (`checked_hash`), so a page changed after it was checked
+counts as unchecked again ("changed since you checked it") and an approval always covers
+the text as it is. A tick sent against a version of the page that's since changed is
+refused, like an edit. Each change of state (send, check, decide, cancel) runs under
+`db.write_lock` (`BEGIN IMMEDIATE`), so two people pressing Send at once can't both open a
+request; a test races four. `sent_at` is when the current round went out. The check reuses
+the review screen in a "check mode" (`openCheck` in app.js), with scans drawn from
+`originals.py`. A check doesn't open over a review session or while a plain upload is still
+converting (`uploadConverting`); a refusal meaning the request is over (decided or cancelled
+elsewhere, or the book deleted) ends the check with the reason (`checkGone`). There are no
+user accounts and no email sending: the link
+`/?second-review=<token>` survives the sign-in page, the sender's own mail app gets a
+ready-written `mailto:`, and names and emails are as typed. Saves of a page's text carry the
+text the editor opened with (`base_markdown`), so two people editing the same page get "Someone else
+changed page N" instead of silently overwriting each other (`db.same_text`, also on
+`PUT /api/documents/{id}`, whose check and write share `db.write_lock` so two saves racing
+can't both get through).
+
 **Text-to-speech** (`webapp/backend/tts.py`) — `get_or_synthesize(text)` fetches an Azure
 Speech access token, POSTs SSML to Azure's TTS REST endpoint, and caches the returned MP3
 under `webapp/data/audio/<sha256-hash-of-text>.mp3`, mirroring `convert.py`'s image-caching

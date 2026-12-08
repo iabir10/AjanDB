@@ -659,6 +659,10 @@ def _advance(session_id: str, session: dict) -> dict:
             "done": True, "page": None,
             "total_saved": len(session["saved_chunk_ids"]),
             "category": session["category"] or "Uncategorized",
+            # The book as the library knows it - its name may differ from the
+            # file's (see book_identity.claim) - to send it for a second review.
+            "source_filename": session["filename"],
+            "total_pages": session["total_pages"],
             "log": log,
         }
 

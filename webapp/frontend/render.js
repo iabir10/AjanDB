@@ -459,6 +459,118 @@ function sortBooks(books, order) {
   return list;
 }
 
+// --- Second review: a finished book sent to someone else to double-check
+// (see backend/second_review.py). The app sends no email itself: the sender
+// gets a ready-written one for their own email app, and the link. ---
+
+// The address the second reviewer opens: this site, with the request's token.
+function secondReviewLink(origin, token) {
+  return `${String(origin || "").replace(/\/+$/, "")}/?second-review=${encodeURIComponent(token)}`;
+}
+
+// The token a second-review link carries in its query string (location.search), or "".
+function secondReviewTokenFrom(search) {
+  const match = /[?&]second-review=([^&#]+)/.exec(String(search || ""));
+  if (!match) return "";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return "";
+  }
+}
+
+// The email address in what someone typed as their name or email
+// ("Malee <malee@example.com>", "malee@example.com"), or "" if there's none.
+function emailIn(text) {
+  const match = /[^\s<>()[\],;:"'@]+@[^\s<>()[\],;:"'@]+\.[^\s<>()[\],;:"'@]+/.exec(String(text || ""));
+  return match ? match[0].replace(/\.+$/, "") : "";
+}
+
+// A mailto: link that opens an email to `to`, already written.
+function mailtoLink(to, subject, lines) {
+  const address = String(to || "").split("@").map(encodeURIComponent).join("@");
+  return `mailto:${address}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join("\r\n"))}`;
+}
+
+// A note as it goes into one of those emails: some email apps cut a mailto:
+// link off at about 2,000 characters, and each Thai letter takes nine there,
+// so a long note is shortened - the whole of it is in AjanDB.
+const MAILTO_NOTE_MAX = 150;
+function noteForEmail(note) {
+  const text = String(note || "").trim();
+  return text.length > MAILTO_NOTE_MAX ? `${text.slice(0, MAILTO_NOTE_MAX)}… (the whole note is in AjanDB)` : text;
+}
+
+// The email asking someone for a second review. The site password never goes
+// in it - that's shared separately.
+function secondReviewEmail({ to, book, link, note = "", from = "" }) {
+  return mailtoLink(to, `Second review: ${book}`, [
+    "Hello,",
+    "",
+    `Could you give "${book}" a second review in AjanDB? Check each page against its scan, ` +
+      "fix anything small, and leave a comment where something needs to be fixed by me.",
+    ...(note ? ["", noteForEmail(note)] : []),
+    "",
+    `Open it here: ${link}`,
+    "(If AjanDB asks for a password, use the one you were given for it.)",
+    "",
+    "Thank you",
+    ...(from ? [from] : []),
+  ]);
+}
+
+// The email telling the first reviewer how the second review went.
+function secondReviewDecisionEmail({ to, book, approved, by, note = "", comments = 0, link }) {
+  return mailtoLink(to,
+    approved ? `Second review approved: ${book}` : `Second review: changes needed in ${book}`, [
+      "Hello,",
+      "",
+      approved
+        ? `I've checked "${book}" and approved it - it can be marked ready for publish now.`
+        : `I've checked "${book}" and sent it back to you` +
+          (comments ? ` with ${plural(comments, "comment")}. The pages to fix are marked "needs review" in the library.` : "."),
+      ...(note ? ["", noteForEmail(note)] : []),
+      "",
+      `AjanDB: ${link}`,
+      "",
+      "Thank you",
+      ...(by ? [by] : []),
+    ]);
+}
+
+// Whether a book's second review still holds it up: with the second
+// reviewer, or sent back to be fixed.
+function secondReviewOpen(review) {
+  return Boolean(review) && (review.status === "waiting" || review.status === "sent_back");
+}
+
+// The badge a book card shows for its second review, or "".
+function secondReviewBadgeHtml(review) {
+  if (!review) return "";
+  if (review.status === "waiting") {
+    return `<span class="badge badge-info" title="Sent to ${escapeHtml(review.reviewer_email)} - ` +
+      `publishing waits for their approval">Second review: waiting</span>`;
+  }
+  if (review.status === "sent_back") {
+    return `<span class="badge badge-warn" title="${escapeHtml(review.decided_by || review.reviewer_email)} ` +
+      `sent it back - fix the commented pages and send it again">Second review: sent back</span>`;
+  }
+  if (review.status === "approved") {
+    return `<span class="badge badge-success" title="Approved by ${escapeHtml(review.decided_by || review.reviewer_email)}">` +
+      `✓ Second review</span>`;
+  }
+  return "";
+}
+
+// Why a book's second review blocks publishing it, or "".
+function secondReviewBlocker(review) {
+  if (review && review.status === "waiting") return `Waiting for the second review by ${review.reviewer_email}.`;
+  if (review && review.status === "sent_back") {
+    return "The second reviewer sent it back - fix the commented pages and send it again.";
+  }
+  return "";
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     escapeHtml, renderHighlightedMarkdown, renderMarkdownWithImages,
@@ -468,5 +580,7 @@ if (typeof module !== "undefined" && module.exports) {
     renderConfidenceLayer, scanRegions, countOccurrences, embeddedImageUrl,
     plural, formatBytes, fileKind, logProgress, cleanSnippet, renderInlineMarkdown, renderMarkdownBlocks,
     bookMatches, bookStatusCounts, sortBooks,
+    secondReviewLink, secondReviewTokenFrom, emailIn, mailtoLink, noteForEmail, secondReviewEmail, secondReviewDecisionEmail,
+    secondReviewOpen, secondReviewBadgeHtml, secondReviewBlocker,
   };
 }

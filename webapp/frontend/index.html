@@ -116,6 +116,17 @@
       </div>
     </section>
 
+    <!-- Books sent to a second reviewer to double-check (see
+         backend/second_review.py): waiting for them, or sent back to fix.
+         Filled by loadSecondReviews in app.js; hidden when empty and while a
+         review or a check is on screen. -->
+    <section id="second-reviews-card" class="card unfinished-card hidden" aria-labelledby="second-reviews-title">
+      <div class="card-section">
+        <p id="second-reviews-title" class="section-label">Second reviews</p>
+        <ul id="second-reviews-list" class="unfinished-list"></ul>
+      </div>
+    </section>
+
     <!-- Folded away while a page-by-page review is on screen (focus mode -
          see setReviewFocus in app.js); it all comes back when the review ends. -->
     <div id="upload-form-card" class="card">
@@ -274,7 +285,7 @@
            how the two sides are shown (right). -->
       <div class="review-session">
         <div class="review-session-text">
-          <span class="review-session-label">Reviewing</span>
+          <span id="review-session-label" class="review-session-label">Reviewing</span>
           <strong id="review-file-name" class="review-file-name"></strong>
           <span id="review-engine-tag" class="badge"></span>
         </div>
@@ -288,6 +299,8 @@
         </div>
       </div>
       <p id="review-revisit-note" class="revisit-note hidden" role="status"></p>
+      <!-- Second review: the comment left on this page last round. -->
+      <p id="check-previous-comment" class="check-previous-comment hidden"></p>
       <div class="review-toolbar">
         <div class="review-toolbar-group review-header">
           <strong id="review-progress"></strong>
@@ -319,6 +332,7 @@
             <button id="review-marks-btn" class="ghost" type="button" aria-pressed="false"
                     title="Hide the coloured outlines to see the page exactly as scanned">Hide marks</button>
           </div>
+          <p id="review-no-scan" class="hint review-no-scan hidden">No scan was kept for this book - check the text on its own.</p>
           <div id="review-image-viewport" class="review-image-viewport">
             <div id="review-image-stage" class="review-image-stage">
               <img id="review-image" alt="Scanned page preview">
@@ -387,7 +401,7 @@
           </div>
         </div>
       </div>
-      <p class="hint small confidence-legend">
+      <p id="review-legend" class="hint small confidence-legend">
         <span class="legend-item" title="Kept as an image - read it on the scan and type the text in place of the image line"><span class="confidence-swatch confidence-unread"></span>couldn't be read - type it in from the scan</span>
         <span class="legend-item"><span class="confidence-swatch confidence-low"></span>below 60% sure</span>
         <span class="legend-item"><span class="confidence-swatch confidence-mid"></span>60–84% sure</span>
@@ -440,10 +454,18 @@
            stepping through the doubtful parts and approving never needs a
            scroll down past the verify tools. -->
       <div class="row review-actions">
+        <!-- Second review (check mode): what needs fixing on this page, for the
+             first reviewer - in reach whatever part of the page is in view, and
+             saved with the page (see saveCheckPage in app.js). -->
+        <div id="check-comment-row" class="check-comment-row hidden">
+          <label for="check-comment-input" class="sr-only">Comment for the first reviewer on this page</label>
+          <textarea id="check-comment-input" rows="1" spellcheck="false"
+                    placeholder="Comment for the first reviewer on this page - optional"></textarea>
+        </div>
         <!-- Walk the doubtful parts and settle each one: correct it, type in an
              unreadable region, or confirm it's right (see the "Doubtful parts"
              section of app.js). -->
-        <div class="part-nav" role="group" aria-label="Doubtful parts">
+        <div id="review-part-nav" class="part-nav" role="group" aria-label="Doubtful parts">
           <button id="review-prev-uncertain-btn" class="ghost icon-btn" type="button"
                   title="Previous doubtful part (Alt+P)" aria-label="Previous doubtful part">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
@@ -459,17 +481,33 @@
                   title="See the unreadable part and type what it says">✎ Type it in…</button>
         </div>
         <p id="review-status" class="status" role="status"></p>
-        <label class="checkbox-label" title="Keep this page flagged after saving - untick once you've checked it">
+        <label id="review-needs-review-label" class="checkbox-label" title="Keep this page flagged after saving - untick once you've checked it">
           <input type="checkbox" id="review-needs-review-checkbox"> Still needs review
         </label>
         <button id="review-skip-btn" class="ghost" type="button">Skip (don't save)</button>
         <button id="review-retry-btn" class="ghost hidden" type="button">Retry this page</button>
         <button id="review-cancel-btn" class="ghost" type="button"
                 title="Stop here and carry on later - approved pages stay saved, and this page is kept as it is">Finish later</button>
-        <button id="review-approve-btn" type="button">Approve &amp; Save <kbd>Ctrl+Enter</kbd></button>
+        <!-- Together at the end of the bar, wrapping as one when it's narrow. -->
+        <div class="review-approve-group">
+          <!-- On the last page only: save it, then hand the whole book to someone
+               else to double-check (see openSecondReviewDialog in app.js). -->
+          <button id="review-send-second-btn" class="ghost hidden" type="button"
+                  title="Save this last page, then send the book to someone else to double-check before it's final">Approve &amp; send for second review…</button>
+          <button id="review-approve-btn" type="button">Approve &amp; Save <kbd>Ctrl+Enter</kbd></button>
+        </div>
         <!-- Shown instead of the four above while an earlier, saved page is open. -->
         <button id="review-back-btn" class="ghost hidden" type="button">Back to the page I was on</button>
         <button id="review-save-saved-btn" class="hidden" type="button">Save changes <kbd>Ctrl+Enter</kbd></button>
+        <!-- A second review (check mode - see openCheck in app.js) has these
+             instead of all of the above. -->
+        <button id="check-close-btn" class="ghost hidden" type="button"
+                title="Stop here and carry on later - the pages you've checked stay checked">Close</button>
+        <button id="check-next-btn" class="ghost hidden" type="button"
+                title="Go on to the next page without marking this one checked">Next page</button>
+        <button id="check-finish-btn" class="ghost hidden" type="button"
+                title="Approve the book, or send it back with your comments">Finish…</button>
+        <button id="check-done-btn" class="hidden" type="button">✓ Checked, next <kbd>Ctrl+Enter</kbd></button>
       </div>
 
       <!-- "Type it in…": the unreadable region on its own, and a box to type
@@ -843,6 +881,64 @@
 <!-- Short confirmations ("Copied", "Label added") that fade by themselves -
      see showToast in app.js. -->
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- Second review (see backend/second_review.py). Outside every tab, like the
+     menu above: they open from the review on Data Store and from a book card
+     in Data Search alike. -->
+<dialog id="second-review-dialog" class="type-dialog second-review-dialog" aria-labelledby="second-review-title">
+  <div class="type-dialog-body">
+    <p id="second-review-title" class="type-dialog-title">Send for a second review</p>
+    <p id="second-review-book" class="second-review-book"></p>
+    <div id="second-review-fields" class="second-review-fields">
+      <p class="hint small">Someone else checks every page against its scan before the book is final. Until
+        they approve it, it can't be marked ready for publish or exported as the final Word file.</p>
+      <label for="second-review-email">Second reviewer's email</label>
+      <input type="email" id="second-review-email" autocomplete="email" placeholder="name@example.com" required>
+      <label for="second-review-from">Your name or email <span class="hint small">- so they know who it's from</span></label>
+      <input type="text" id="second-review-from" autocomplete="name">
+      <label for="second-review-note">Note for them <span class="hint small">- optional</span></label>
+      <textarea id="second-review-note" rows="3" spellcheck="false"
+                placeholder="e.g. Please look closely at pages 3 and 7"></textarea>
+    </div>
+    <div id="second-review-sent" class="second-review-sent hidden" role="status">
+      <p id="second-review-sent-text"></p>
+      <label for="second-review-link" class="sr-only">Link to the second review</label>
+      <input type="text" id="second-review-link" readonly>
+      <p class="hint small">They'll need the AjanDB password to open it. Share that separately - never in the email.</p>
+    </div>
+    <p id="second-review-error" class="field-error hidden" role="alert"></p>
+    <div class="type-dialog-actions">
+      <button id="second-review-cancel-btn" class="ghost" type="button">Cancel</button>
+      <span class="spacer"></span>
+      <button id="second-review-send-btn" type="button">Send</button>
+      <button id="second-review-copy-btn" class="ghost hidden" type="button">Copy link</button>
+      <a id="second-review-mail-btn" class="btn hidden" href="#">✉ Open in email app</a>
+      <button id="second-review-done-btn" class="ghost hidden" type="button">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="check-finish-dialog" class="type-dialog second-review-dialog" aria-labelledby="check-finish-title">
+  <div class="type-dialog-body">
+    <p id="check-finish-title" class="type-dialog-title">Finish the second review</p>
+    <p id="check-finish-summary" class="second-review-book"></p>
+    <div class="second-review-fields">
+      <label for="check-finish-by">Your name or email</label>
+      <input type="text" id="check-finish-by" autocomplete="email">
+      <label for="check-finish-note">Note for <span id="check-finish-to">the first reviewer</span>
+        <span class="hint small">- optional</span></label>
+      <textarea id="check-finish-note" rows="3" spellcheck="false"></textarea>
+    </div>
+    <p id="check-finish-error" class="field-error hidden" role="alert"></p>
+    <div class="type-dialog-actions">
+      <button id="check-finish-keep-btn" class="ghost" type="button">Keep checking</button>
+      <span class="spacer"></span>
+      <button id="check-send-back-btn" class="ghost" type="button"
+              title="Give it back to the first reviewer to fix the pages you commented on">Send back with comments</button>
+      <button id="check-approve-btn" type="button">Approve</button>
+    </div>
+  </div>
+</dialog>
 
 <script src="render.js"></script>
 <script src="app.js"></script>

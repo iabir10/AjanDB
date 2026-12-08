@@ -13,6 +13,12 @@ them searchable, with a focus on bilingual English/Thai content.
 - Exports a finished book (reviewed, marked ready for publish) as a Word document.
 - Lets you review and correct a page before it's saved — low-confidence text and Thai
   spelling mistakes highlighted inline, with read-aloud and an opt-in second-model check.
+- **Second review**: a finished book can be sent to someone else to double-check before
+  it's final. You type their email and the app writes the email in your own mail app (it
+  sends none itself), or you copy the link. They check each page against its scan, fix small
+  things, comment on bigger ones, then approve the book or send it back. Until it's approved,
+  it can't be marked ready for publish or exported as the final Word file. There are no user
+  accounts: everyone signs in with the one site password, so names and emails are as typed.
 - Synthesises a new book from stored content matching a topic, via Claude, GPT or Grok.
 - **QnA**: transcribes handwritten question slips (Thai/English) with the model you pick
   (Claude, GPT or Grok), then lets you check each page against its scan, mark it done, and

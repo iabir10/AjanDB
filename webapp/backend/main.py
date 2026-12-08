@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (book_compiler, book_docx, book_identity, categorize, content_studio, convert, db, models,
-               originals, qna, review, sources, spellcheck, tts)
+               originals, qna, review, second_review, sources, spellcheck, tts)
 
 app = FastAPI(title="AjanDB")
 
@@ -814,6 +814,10 @@ def get_document(doc_id: int):
 class UpdateDocumentRequest(BaseModel):
     markdown: str
     needs_review: bool = False
+    # The text the editor opened with: when given, the save is refused if the
+    # page has changed since - two people (a second reviewer, say) editing
+    # the same page mustn't silently overwrite each other.
+    base_markdown: str | None = None
 
 
 @app.put("/api/documents/{doc_id}")
@@ -825,7 +829,15 @@ def update_document(doc_id: int, req: UpdateDocumentRequest):
     before this."""
     conn = db.get_connection()
     try:
-        updated = db.update_document(conn, doc_id, req.markdown, req.needs_review)
+        # The check and the save in one go: a save landing in between (the
+        # second reviewer's, say) would otherwise be overwritten unseen.
+        with db.write_lock(conn):
+            if req.base_markdown is not None:
+                current = db.get_document(conn, doc_id)
+                if current and not db.same_text(current["markdown"], req.base_markdown):
+                    raise HTTPException(409, f"Someone else changed page {current['page_number']} since you "
+                                             "opened it - reload it to see their version.")
+            updated = db.update_document(conn, doc_id, req.markdown, req.needs_review, commit=False)
     finally:
         conn.close()
     if not updated:
@@ -849,11 +861,15 @@ def list_books():
     conn = db.get_connection()
     try:
         books = db.list_books(conn)
+        second = {book: second_review.summary(conn, request)
+                  for book, request in second_review.latest_by_book(conn).items()}
     finally:
         conn.close()
     for book in books:
         book["resumable"] = sources.exists(book["source_filename"], book["total_pages"])
         book["has_original"] = originals.exists(book["source_filename"], book["total_pages"])
+        # Its latest second review (see second_review.py), or None.
+        book["second_review"] = second.get((book["source_filename"], book["total_pages"]))
     return books
 
 
@@ -862,6 +878,11 @@ def get_book(book_id: int):
     conn = db.get_connection()
     try:
         chunks = db.get_book_chunks(conn, book_id)
+        if chunks:
+            identity = (chunks[0]["source_filename"], chunks[0]["total_pages"])
+            request = second_review.latest(conn, *identity)
+            second = second_review.summary(conn, request) if request else None
+            comments = second_review.comments_for_book(conn, *identity)
     finally:
         conn.close()
     if not chunks:
@@ -873,6 +894,9 @@ def get_book(book_id: int):
         "total_pages": first["total_pages"],
         "category": first["category"],
         "chunks": chunks,
+        "second_review": second,
+        # While a second reviewer has sent it back: what to fix, by page.
+        "review_comments": comments,
     }
 
 
@@ -912,6 +936,11 @@ def set_book_ready_for_publish(book_id: int, req: ReadyForPublishRequest):
         identity = db.get_book_identity(conn, book_id)
         if not identity:
             raise HTTPException(404, "Book not found")
+        # Not while a second reviewer has it, or has sent it back (see
+        # second_review.py) - it isn't final yet.
+        blocked = second_review.blocker(conn, *identity) if req.ready else None
+        if blocked:
+            raise HTTPException(409, blocked)
         db.set_ready_for_publish(conn, identity[0], identity[1], req.ready)
     finally:
         conn.close()
@@ -957,6 +986,106 @@ def delete_book_label(book_id: int, key: str):
     finally:
         conn.close()
     return {"labels": labels}
+
+
+# --- Second review: a finished book sent to someone else to double-check
+# before it counts as final - see second_review.py. The link the second
+# reviewer is sent names a request by its token (/?second-review=<token>);
+# the site password still applies, as it does to everything. ---
+
+class SecondReviewCreate(BaseModel):
+    source_filename: str
+    total_pages: int
+    reviewer_email: str
+    requested_by: str = ""
+    note: str = ""
+
+
+class SecondReviewPageUpdate(BaseModel):
+    markdown: str | None = None
+    base_markdown: str | None = None  # the text the editor opened with (see UpdateDocumentRequest)
+    checked: bool | None = None
+    comment: str | None = None
+
+
+class SecondReviewDecision(BaseModel):
+    decided_by: str = ""
+    note: str = ""
+
+
+def _second_review(fn, *args, **kwargs):
+    """Runs a second_review function on a fresh connection, its refusals
+    answered as HTTP errors."""
+    conn = db.get_connection()
+    try:
+        return fn(conn, *args, **kwargs)
+    except second_review.ReviewError as e:
+        raise HTTPException(e.status, str(e))
+    finally:
+        conn.close()
+
+
+@app.post("/api/second-reviews")
+def request_second_review(req: SecondReviewCreate):
+    """Sends a book to a second reviewer, or sends it again after they sent
+    it back. Not while it's still being reviewed page by page: they'd be
+    checking a book that isn't finished."""
+    identity = (req.source_filename, req.total_pages)
+    if identity in review.open_books() or sources.exists(*identity):
+        raise HTTPException(409, "Finish reviewing it page by page first - it's still under "
+                                 "Unfinished reviews.")
+    return _second_review(second_review.request, req.source_filename, req.total_pages,
+                          req.reviewer_email, req.requested_by, req.note)
+
+
+@app.get("/api/second-reviews")
+def list_second_reviews():
+    """Every second review still open - with the second reviewer, or sent
+    back - for the card on Data Store."""
+    return _second_review(second_review.open_requests)
+
+
+@app.get("/api/second-reviews/{token}")
+def get_second_review(token: str):
+    return _second_review(second_review.view, token)
+
+
+@app.get("/api/second-reviews/{token}/pages/{page_number}")
+def get_second_review_page(token: str, page_number: int):
+    """One page to check: its text as stored, and its scan drawn from the
+    book's kept original (none for a text file)."""
+    page = _second_review(second_review.page, token, page_number)
+    try:
+        png = second_review.scan_png(page["source_filename"], page["total_pages"], page_number)
+    except Exception as e:  # a damaged original: the text can still be checked
+        print(f"[second review] couldn't draw page {page_number}: {e}", flush=True)
+        png = None
+    return {
+        **page,
+        "typos": spellcheck.find_thai_typos(page["markdown"]),
+        "image_base64": base64.b64encode(png).decode("ascii") if png else "",
+    }
+
+
+@app.put("/api/second-reviews/{token}/pages/{page_number}")
+def update_second_review_page(token: str, page_number: int, req: SecondReviewPageUpdate):
+    return _second_review(second_review.check_page, token, page_number, markdown=req.markdown,
+                          base_markdown=req.base_markdown, checked=req.checked, comment=req.comment)
+
+
+@app.post("/api/second-reviews/{token}/approve")
+def approve_second_review(token: str, req: SecondReviewDecision):
+    return _second_review(second_review.decide, token, "approved", req.decided_by, req.note)
+
+
+@app.post("/api/second-reviews/{token}/send-back")
+def send_back_second_review(token: str, req: SecondReviewDecision):
+    return _second_review(second_review.decide, token, "sent_back", req.decided_by, req.note)
+
+
+@app.post("/api/second-reviews/{token}/cancel")
+def cancel_second_review(token: str):
+    return _second_review(second_review.cancel, token)
 
 
 class ResumeReviewRequest(BaseModel):
@@ -1138,6 +1267,7 @@ def export_book_docx(book_id: int):
         if not chunks:
             raise HTTPException(404, "Book not found")
         ready = db.get_ready_for_publish(conn, chunks[0]["source_filename"], chunks[0]["total_pages"])
+        blocked = second_review.blocker(conn, chunks[0]["source_filename"], chunks[0]["total_pages"])
     finally:
         conn.close()
     missing = chunks[0]["total_pages"] - len(chunks)
@@ -1146,6 +1276,8 @@ def export_book_docx(book_id: int):
         raise HTTPException(409, f"{missing} page(s) haven't been converted yet - resume the review first.")
     if flagged:
         raise HTTPException(409, f"{flagged} page(s) still need review - check and save them first.")
+    if blocked:
+        raise HTTPException(409, blocked)
     if not ready:
         raise HTTPException(409, "Mark this book ready for publish first.")
     filename = os.path.splitext(chunks[0]["source_filename"])[0] + ".docx"

@@ -518,6 +518,10 @@ const categoryInput = document.getElementById("category-input");
 const uploadJob = makeJobView("upload");
 // True while a review session holds the form (see setReviewControlsEnabled).
 let uploadFormLocked = false;
+// The file a plain (not page-by-page) upload is converting, or "". Its card,
+// and its pages once done, show on this screen - so a review or a second
+// review waits for it instead of having them land around its own pages.
+let uploadConverting = "";
 
 // Second-model validation, ensemble verification, and Read aloud only mean
 // anything inside a review session, so they only appear (and only count)
@@ -712,6 +716,7 @@ uploadBtn.addEventListener("click", async () => {
   renderConsole([]);
   document.getElementById("upload-status").textContent = "";
   uploadBtn.disabled = true;
+  uploadConverting = file.name;
   uploadJob.start(kind.scanned ? `Converting ${file.name}` : `Adding ${file.name}`,
     kind.scanned && engine === "vision" ? "Sending the pages to the model…" : "Starting…");
 
@@ -756,6 +761,7 @@ uploadBtn.addEventListener("click", async () => {
     uploadJob.finish({ state: "error", title: `Couldn't add ${file.name}`, meta: err.message });
   } finally {
     uploadBtn.disabled = false;
+    uploadConverting = "";
   }
 });
 
@@ -790,7 +796,9 @@ function renderConsole(lines, elId = "upload-console") {
 // renderLabelChips live in render.js (loaded first by index.html) so they
 // can be unit-tested without a browser.
 
-function renderChunks(container, chunks) {
+// `comments`: {page number: comment} from a second reviewer who sent the
+// book back - what to fix, shown on each page it's about.
+function renderChunks(container, chunks, comments = {}) {
   container.innerHTML = "";
   chunks.forEach((chunk) => {
     const card = document.createElement("div");
@@ -799,6 +807,7 @@ function renderChunks(container, chunks) {
     // Weak spans tinted in the preview too, so a bulk (non-review) upload's
     // result cards show *where* a page is doubtful, not just its average.
     const body = renderMarkdownWithImages(chunk.markdown, confidenceGroups(chunk.confidence_spans));
+    const comment = comments && comments[chunk.page_number];
     card.innerHTML =
       `<div class="chunk-meta">` +
       `<span class="chunk-page">Page ${escapeHtml(chunk.page_number)}</span>` +
@@ -807,6 +816,7 @@ function renderChunks(container, chunks) {
       `<span class="badge badge-warn chunk-needs-review-badge${chunk.needs_review ? "" : " hidden"}">Needs review</span>` +
       `<button class="ghost edit-chunk-btn" type="button">Edit</button>` +
       `</div>` +
+      (comment ? `<p class="chunk-review-comment"><strong>Second reviewer:</strong> ${escapeHtml(comment)}</p>` : "") +
       `<pre class="markdown-preview chunk-markdown-view">${body}</pre>` +
       `<div class="chunk-edit-form hidden">` +
       `<textarea class="chunk-edit-textarea" rows="14" spellcheck="false"></textarea>` +
@@ -867,7 +877,10 @@ function wireChunkEditControls(card, chunk) {
       const res = await fetch(`/api/documents/${chunk.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markdown: textarea.value, needs_review: needsReviewCheckbox.checked }),
+        // What it said when opened: refused if someone else (a second
+        // reviewer, say) has changed it since, rather than overwriting them.
+        body: JSON.stringify({ markdown: textarea.value, needs_review: needsReviewCheckbox.checked,
+          base_markdown: chunk.markdown }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to save");
@@ -912,6 +925,7 @@ const reviewApproveBtn = document.getElementById("review-approve-btn");
 const reviewSkipBtn = document.getElementById("review-skip-btn");
 const reviewRetryBtn = document.getElementById("review-retry-btn");
 const reviewCancelBtn = document.getElementById("review-cancel-btn");
+const reviewSendSecondBtn = document.getElementById("review-send-second-btn");
 const reviewStatus = document.getElementById("review-status");
 const reviewVerifyBtn = document.getElementById("review-verify-btn");
 const verifyProviderSelect = document.getElementById("verify-provider-select");
@@ -1506,7 +1520,8 @@ function shortcutLetter(e) {
 document.addEventListener("keydown", (e) => {
   // Only while the review is actually on screen - not from another tab
   // mid-review (offsetParent is null under a display:none tab).
-  if (reviewPanel.classList.contains("hidden") || reviewPanel.offsetParent === null || !reviewSessionId) return;
+  if (reviewPanel.classList.contains("hidden") || reviewPanel.offsetParent === null ||
+      (!reviewSessionId && !checkReview)) return;
   if (typeDialogOpen()) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -1514,10 +1529,12 @@ document.addEventListener("keydown", (e) => {
     }
     return;
   }
+  if (secondReviewDialogsOpen()) return;  // their own buttons, not the page behind
   const key = shortcutLetter(e);
   // On a page saved earlier (see openSavedPage) Ctrl+Enter saves that page -
-  // it must never approve the page waiting behind it.
-  const enterTarget = reviewRevisit ? reviewSaveSavedBtn : reviewApproveBtn;
+  // it must never approve the page waiting behind it. In a second review it
+  // marks the page checked.
+  const enterTarget = checkReview ? checkDoneBtn : reviewRevisit ? reviewSaveSavedBtn : reviewApproveBtn;
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !enterTarget.disabled) {
     e.preventDefault();
     enterTarget.click();
@@ -2021,6 +2038,7 @@ function setReviewFocus(on) {
   if (on) {
     uploadJob.hide();
     document.getElementById("unfinished-card").classList.add("hidden");
+    document.getElementById("second-reviews-card").classList.add("hidden");
   }
 }
 
@@ -2094,6 +2112,9 @@ async function startReview(file) {
 // a book yet). Switches to the Data Store tab so the review panel (which
 // lives there) is actually visible.
 async function resumeReview(bookId, fileName = "", unfinished = null) {
+  // One thing at a time on the review screen.
+  if (checkReview) throw new Error("Close the second review on screen first - the pages you've checked stay checked.");
+  if (uploadConverting) throw new Error(`${uploadConverting} is still being converted - resume this once it's done.`);
   const keys = currentApiKeys();
   const res = await fetch(unfinished ? "/api/reviews/resume" : `/api/books/${bookId}/resume`, {
     method: "POST",
@@ -2122,8 +2143,9 @@ async function resumeReview(bookId, fileName = "", unfinished = null) {
 }
 
 // `saved`: a page saved earlier, opened again to look at or correct (see
-// openSavedPage) - the page waiting for approval keeps its place.
-function showReviewPage(page, { saved = false } = {}) {
+// openSavedPage) - the page waiting for approval keeps its place. `check`: a
+// page of a second review (see openCheck), shown with that mode's controls.
+function showReviewPage(page, { saved = false, check = false } = {}) {
   stopReadAloud();  // a new page replaced whatever was being read - don't keep reading the old one
   setReviewLoading("");
   reviewPanel.classList.remove("hidden");
@@ -2131,7 +2153,8 @@ function showReviewPage(page, { saved = false } = {}) {
   reviewRetryBtn.classList.add("hidden");
   reviewApproveBtn.disabled = false;
   reviewSkipBtn.disabled = false;
-  if (!saved) {
+  reviewSendSecondBtn.disabled = false;
+  if (!saved && !check) {
     reviewPendingPage = page;
     reviewRevisit = null;
     reviewCurrentPage = Number(page.page_number) || 0;
@@ -2154,7 +2177,13 @@ function showReviewPage(page, { saved = false } = {}) {
     confidenceText: page.confidence === null || page.confidence === undefined ? "n/a" : `${page.confidence}%`,
     agreementPct: page.agreement_pct,
   };
-  reviewImage.src = `data:image/png;base64,${page.image_base64}`;
+  // A second review of a book whose original wasn't a PDF has no scan: the
+  // note says so, in place of an empty viewer.
+  const noScan = check && !page.image_base64;
+  reviewImage.classList.toggle("hidden", noScan);
+  reviewImageViewport.classList.toggle("hidden", noScan);
+  document.getElementById("review-no-scan").classList.toggle("hidden", !noScan);
+  if (!noScan) reviewImage.src = `data:image/png;base64,${page.image_base64}`;
   reviewMarkdown.value = page.markdown;
   // A new page starts at its top on both sides (in fit-width mode the scan
   // scrolls, and the previous page may have been left scrolled down).
@@ -2191,7 +2220,8 @@ function showReviewPage(page, { saved = false } = {}) {
   } else {
     ensemblePanel.classList.add("hidden");
   }
-  setRevisitMode(saved);
+  setRevisitMode(saved && !check);
+  setCheckMode(check);
 }
 
 // --- Going back to a page already saved ---
@@ -2215,6 +2245,8 @@ function setRevisitMode(on) {
     el.classList.toggle("hidden", on);
   }
   document.getElementById("verify-model-hint").classList.toggle("hidden", on);
+  // Only on the last page: saving it finishes the book, ready to hand on.
+  reviewSendSecondBtn.classList.toggle("hidden", on || !(reviewTotalPages > 0 && reviewCurrentPage >= reviewTotalPages));
   reviewBackBtn.classList.toggle("hidden", !on);
   reviewSaveSavedBtn.classList.toggle("hidden", !on);
   reviewSaveSavedBtn.disabled = false;
@@ -2275,6 +2307,9 @@ async function openSavedPage() {
     // As the editor holds it (a textarea normalises line endings).
     reviewRevisit.loadedMarkdown = reviewMarkdown.value;
     reviewRevisit.loadedNeedsReview = reviewNeedsReviewCheckbox.checked;
+    // ...and as stored, so saving can tell whether someone else (a second
+    // reviewer, say) changed it meanwhile.
+    reviewRevisit.serverMarkdown = data.markdown;
   } catch (err) {
     showToast(err.message);  // e.g. "Nothing before page 2 has been saved yet."
     reviewPrevPageBtn.disabled = (reviewRevisit ? reviewRevisit.pageNumber : reviewCurrentPage) <= 1;
@@ -2307,7 +2342,8 @@ async function saveSavedPage() {
     const res = await fetch(`/api/documents/${docId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked }),
+      body: JSON.stringify({ markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked,
+        base_markdown: reviewRevisit.serverMarkdown }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Couldn't save the page");
@@ -2319,7 +2355,8 @@ async function saveSavedPage() {
   }
 }
 
-reviewPrevPageBtn.addEventListener("click", openSavedPage);
+// In a second review it steps back through the book being checked instead.
+reviewPrevPageBtn.addEventListener("click", () => (checkReview ? moveCheck(-1) : openSavedPage()));
 reviewBackBtn.addEventListener("click", () => {
   if (discardSavedPageEdits()) returnToWaitingPage();
 });
@@ -2327,7 +2364,7 @@ reviewSaveSavedBtn.addEventListener("click", saveSavedPage);
 
 // Ends the session on screen: the form comes back, with a card saying how
 // the review went and where to go next.
-function endReviewSession({ state = "done", title, meta = "" }) {
+function endReviewSession({ state = "done", title, meta = "", book = null }) {
   stopReadAloud();
   if (typeDialogOpen()) closeTypeItIn();
   setReviewLoading("");
@@ -2340,16 +2377,19 @@ function endReviewSession({ state = "done", title, meta = "" }) {
   reviewSessionId = null;
   setReviewControlsEnabled(true);
   setReviewFocus(false);
-  const name = reviewFileName;
+  const name = book ? book.source_filename : reviewFileName;
   uploadJob.finish({
     state, title, meta,
     actions: [
       ...(name ? [{ label: "Show in library", primary: true, onClick: () => showBookInLibrary(name) }] : []),
+      // A finished book can go to someone else to double-check.
+      ...(book && state === "done" ? [{ label: "Send for second review…", onClick: () => openSecondReviewDialog(book) }] : []),
       { label: "Add another file", onClick: resetUploadForm },
     ],
   });
   loadBooks();
   loadUnfinishedReviews();
+  loadSecondReviews();
 }
 
 // The Approve / Skip / Retry request under way, if any - "Finish later"
@@ -2371,6 +2411,7 @@ async function reviewAction(path, body) {
 async function runReviewAction(sessionId, path, body) {
   reviewApproveBtn.disabled = true;
   reviewSkipBtn.disabled = true;
+  reviewSendSecondBtn.disabled = true;
   // The page on screen is being dealt with: going back to a saved page now
   // would later "return" to it with Approve live again. showReviewPage turns
   // this back on (via setRevisitMode) once the next page is in.
@@ -2395,10 +2436,15 @@ async function runReviewAction(sessionId, path, body) {
     if (!res.ok) throw new Error(data.detail || "Request failed");
     renderConsole(data.log);
     if (data.done) {
+      // The book as the library names it (it can differ from the file's name).
+      const book = data.source_filename
+        ? { source_filename: data.source_filename, total_pages: data.total_pages } : null;
       endReviewSession({
         title: `Review complete - ${reviewFileName || "the file"}`,
         meta: `${plural(data.total_saved, "page")} saved · ${data.category}`,
+        book,
       });
+      if (book && reviewThenSecond) openSecondReviewDialog(book);
     } else {
       showReviewPage(data.page);
     }
@@ -2417,6 +2463,17 @@ async function runReviewAction(sessionId, path, body) {
 
 reviewApproveBtn.addEventListener("click", () => {
   reviewAction("approve", { markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked });
+});
+// "Approve & send for second review…" (last page only): the page is saved as
+// Approve & Save does it, and the finished book goes to someone else to check.
+let reviewThenSecond = false;
+reviewSendSecondBtn.addEventListener("click", async () => {
+  reviewThenSecond = true;
+  try {
+    await reviewAction("approve", { markdown: reviewMarkdown.value, needs_review: reviewNeedsReviewCheckbox.checked });
+  } finally {
+    reviewThenSecond = false;
+  }
 });
 reviewSkipBtn.addEventListener("click", () => {
   reviewAction("skip", null);
@@ -2554,7 +2611,7 @@ function renderUnfinishedReviews(entries) {
     });
     unfinishedList.appendChild(item);
   }
-  unfinishedCard.classList.toggle("hidden", !entries.length || Boolean(reviewSessionId));
+  unfinishedCard.classList.toggle("hidden", !entries.length || Boolean(reviewSessionId) || Boolean(checkReview));
 }
 
 // "3 Dec, 14:05" - when an unfinished review was last worked on.
@@ -2568,6 +2625,704 @@ document.getElementById("slips-to-qna-link").addEventListener("click", (e) => {
   e.preventDefault();
   showTab("qna");
 });
+
+// --- Second review: a finished book handed to someone else to double-check
+// before it's final (see backend/second_review.py). The first reviewer sends
+// it from the review's last page, the finished-review card or the book's
+// card; the app writes the email for their own email app (it sends none
+// itself) and gives them the link. The second reviewer opens the link, or
+// the book under Second reviews, and checks it on the review screen in
+// "check mode": page by page, the scan beside the text, fixing small things
+// and leaving comments - then approves it or sends it back. ---
+const LS_REVIEWER_NAME = "ajandb_reviewer_name";  // the sender's "Your name or email", for next time
+const LS_CHECKER_NAME = "ajandb_checker_name";    // the second reviewer's, likewise
+
+function siteOrigin() {
+  return typeof location !== "undefined" ? location.origin : "";
+}
+
+// Copies `text` - by selecting it, where the clipboard API isn't allowed
+// (plain http, an old browser).
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const scratch = document.createElement("textarea");
+    scratch.value = text;
+    document.body.appendChild(scratch);
+    if (typeof scratch.select === "function") scratch.select();
+    if (typeof document.execCommand === "function") document.execCommand("copy");
+    scratch.remove();
+  }
+}
+
+function openMailto(url) {
+  if (typeof location !== "undefined") location.href = url;
+}
+
+function showDialog(dialog) {
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.open = true;
+}
+
+function closeDialog(dialog) {
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.open = false;
+}
+
+const secondReviewDialog = document.getElementById("second-review-dialog");
+const secondReviewEmailInput = document.getElementById("second-review-email");
+const secondReviewFromInput = document.getElementById("second-review-from");
+const secondReviewNoteInput = document.getElementById("second-review-note");
+const secondReviewError = document.getElementById("second-review-error");
+const secondReviewSendBtn = document.getElementById("second-review-send-btn");
+const secondReviewCancelBtn = document.getElementById("second-review-cancel-btn");
+const secondReviewCopyBtn = document.getElementById("second-review-copy-btn");
+const secondReviewMailBtn = document.getElementById("second-review-mail-btn");
+const secondReviewDoneBtn = document.getElementById("second-review-done-btn");
+const checkFinishDialog = document.getElementById("check-finish-dialog");
+let secondReviewBook = null;  // {source_filename, total_pages} the dialog is sending
+
+function secondReviewDialogsOpen() {
+  return Boolean(secondReviewDialog.open || checkFinishDialog.open);
+}
+
+// `again`: the second review it was sent back on - sent again, it goes to the
+// same reviewer unless changed here.
+function openSecondReviewDialog(book, { again = null } = {}) {
+  secondReviewBook = { source_filename: book.source_filename, total_pages: book.total_pages };
+  document.getElementById("second-review-title").textContent =
+    again ? "Send it again for the second review" : "Send for a second review";
+  document.getElementById("second-review-book").textContent = book.source_filename;
+  secondReviewEmailInput.value = again ? again.reviewer_email : "";
+  secondReviewFromInput.value = (storage && storage.getItem(LS_REVIEWER_NAME)) || (again && again.requested_by) || "";
+  secondReviewNoteInput.value = "";
+  secondReviewNoteInput.placeholder = again
+    ? "e.g. Fixed the pages you commented on" : "e.g. Please look closely at pages 3 and 7";
+  setSecondReviewSent(false);
+  showSecondReviewError("");
+  showDialog(secondReviewDialog);
+  (again ? secondReviewNoteInput : secondReviewEmailInput).focus();
+}
+
+// The form, or - once sent - how to let the second reviewer know.
+function setSecondReviewSent(sent) {
+  document.getElementById("second-review-fields").classList.toggle("hidden", sent);
+  document.getElementById("second-review-sent").classList.toggle("hidden", !sent);
+  secondReviewSendBtn.classList.toggle("hidden", sent);
+  secondReviewCancelBtn.classList.toggle("hidden", sent);
+  for (const el of [secondReviewCopyBtn, secondReviewMailBtn, secondReviewDoneBtn]) el.classList.toggle("hidden", !sent);
+}
+
+function showSecondReviewError(message) {
+  secondReviewError.textContent = message;
+  secondReviewError.classList.toggle("hidden", !message);
+}
+
+async function sendForSecondReview() {
+  const email = secondReviewEmailInput.value.trim();
+  const from = secondReviewFromInput.value.trim();
+  const note = secondReviewNoteInput.value.trim();
+  if (!email) {
+    showSecondReviewError("Type the second reviewer's email.");
+    secondReviewEmailInput.focus();
+    return;
+  }
+  if (storage) {
+    if (from) storage.setItem(LS_REVIEWER_NAME, from);
+    else storage.removeItem(LS_REVIEWER_NAME);
+  }
+  showSecondReviewError("");
+  secondReviewSendBtn.disabled = true;
+  secondReviewSendBtn.textContent = "Sending…";
+  try {
+    const res = await fetch("/api/second-reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...secondReviewBook, reviewer_email: email, requested_by: from, note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't send it");
+    const link = secondReviewLink(siteOrigin(), data.token);
+    document.getElementById("second-review-sent-text").textContent =
+      `Done - ${data.source_filename} now waits for ${email} to approve it before it can be published. ` +
+      "Let them know: open the ready-written email, or copy the link into a chat.";
+    document.getElementById("second-review-link").value = link;
+    secondReviewMailBtn.href = secondReviewEmail({ to: email, book: data.source_filename, link, note, from });
+    setSecondReviewSent(true);
+    loadBooks();
+    loadSecondReviews();
+  } catch (err) {
+    showSecondReviewError(err.message);
+  } finally {
+    secondReviewSendBtn.disabled = false;
+    secondReviewSendBtn.textContent = "Send";
+  }
+}
+
+secondReviewSendBtn.addEventListener("click", sendForSecondReview);
+for (const input of [secondReviewEmailInput, secondReviewFromInput]) {
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || secondReviewSendBtn.disabled) return;
+    e.preventDefault();
+    sendForSecondReview();
+  });
+}
+secondReviewCancelBtn.addEventListener("click", () => closeDialog(secondReviewDialog));
+secondReviewDoneBtn.addEventListener("click", () => closeDialog(secondReviewDialog));
+secondReviewCopyBtn.addEventListener("click", async () => {
+  await copyText(document.getElementById("second-review-link").value);
+  showToast("Link copied");
+});
+
+// The first reviewer takes it back: publishing is unlocked again.
+async function cancelSecondReview(request, onError = showToast) {
+  if (!confirm(`Cancel the second review of ${request.source_filename}? ${request.reviewer_email} won't be able ` +
+    "to check it any more, and it can be published without their approval.")) return;
+  try {
+    const res = await fetch(`/api/second-reviews/${encodeURIComponent(request.token)}/cancel`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Couldn't cancel it");
+    showToast(`Second review of ${request.source_filename} cancelled`);
+  } catch (err) {
+    onError(err.message);
+  }
+  loadBooks();
+  loadSecondReviews();
+}
+
+// Data Store's Second reviews: every book with a second reviewer, or sent
+// back to be fixed.
+const secondReviewsCard = document.getElementById("second-reviews-card");
+const secondReviewsList = document.getElementById("second-reviews-list");
+
+async function loadSecondReviews() {
+  let entries = [];
+  try {
+    const res = await fetch("/api/second-reviews");
+    if (res.ok) entries = await res.json();
+  } catch {
+    return;  // offline: keep whatever is shown
+  }
+  renderSecondReviews(Array.isArray(entries) ? entries : []);
+}
+
+function renderSecondReviews(entries) {
+  secondReviewsList.innerHTML = "";
+  for (const entry of entries) {
+    const item = document.createElement("li");
+    item.className = "unfinished-item";
+    const waiting = entry.status === "waiting";
+    const meta = waiting
+      ? `With ${entry.reviewer_email}` + (entry.requested_by ? ` · from ${entry.requested_by}` : "") +
+        ` · ${entry.round > 1 ? "sent again" : "sent"} ${formatShortDate(entry.sent_at || entry.created_at)}` +
+        ` · ${entry.pages_checked} of ${plural(entry.pages_stored, "page")} checked`
+      : `Sent back by ${entry.decided_by || entry.reviewer_email} · ${formatShortDate(entry.decided_at || entry.updated_at)}` +
+        ` · ${plural(entry.comments, "comment")} to fix`;
+    const note = waiting ? entry.note : entry.decision_note;
+    item.innerHTML = `
+      <div class="unfinished-text">
+        <strong class="unfinished-name">${escapeHtml(entry.source_filename)}</strong>
+        <span class="chunk-meta">${escapeHtml(meta)}</span>` +
+        (note ? `<span class="second-review-note">“${escapeHtml(note)}”</span>` : "") + `
+        <span class="field-error unfinished-error hidden" role="alert"></span>
+      </div>
+      <div class="unfinished-actions">` +
+        (waiting
+          ? `<button type="button" class="btn-sm" data-action="open" title="Check it page by page">Open</button>
+             <button type="button" class="ghost btn-sm" data-action="copy">Copy link</button>`
+          : `<button type="button" class="btn-sm" data-action="again">Send again…</button>
+             <button type="button" class="ghost btn-sm" data-action="library">Show in library</button>`) + `
+        <button type="button" class="ghost btn-sm" data-action="cancel">Cancel…</button>
+      </div>`;
+    const errorEl = item.querySelector(".unfinished-error");
+    const on = (action, handler) => {
+      const button = item.querySelector(`[data-action="${action}"]`);
+      if (button) button.addEventListener("click", handler);
+    };
+    on("open", () => openCheck(entry.token));
+    on("copy", async () => {
+      await copyText(secondReviewLink(siteOrigin(), entry.token));
+      showToast("Link copied");
+    });
+    on("again", () => openSecondReviewDialog(entry, { again: entry }));
+    on("library", () => showBookInLibrary(entry.source_filename));
+    on("cancel", () => cancelSecondReview(entry, (message) => {
+      errorEl.textContent = message;
+      errorEl.classList.remove("hidden");
+    }));
+    secondReviewsList.appendChild(item);
+  }
+  secondReviewsCard.classList.toggle("hidden", !entries.length || Boolean(reviewSessionId) || Boolean(checkReview));
+}
+
+// Check mode: the second reviewer's pass, on the review screen. One page at
+// a time, the editor and its tools as in a review; what they change, their
+// comment and the tick are saved as they move on (saveCheckPage).
+const checkCommentRow = document.getElementById("check-comment-row");
+const checkCommentInput = document.getElementById("check-comment-input");
+const checkCloseBtn = document.getElementById("check-close-btn");
+const checkNextBtn = document.getElementById("check-next-btn");
+const checkFinishBtn = document.getElementById("check-finish-btn");
+const checkDoneBtn = document.getElementById("check-done-btn");
+const checkSendBackBtn = document.getElementById("check-send-back-btn");
+const checkApproveBtn = document.getElementById("check-approve-btn");
+// The second review on screen, or null: {token, info (as GET
+// /api/second-reviews/{token} gave it), pages (each page's state), index (of
+// the page shown), page (as the server sent it), serverMarkdown (its text as
+// stored), loadedMarkdown (as the editor first held it)}.
+let checkReview = null;
+let checkBusy = false;  // a page being opened or saved
+
+// Swaps the review screen's controls for a check's, or back. Going back,
+// setRevisitMode and showReviewPage put a review's own controls right.
+function setCheckMode(on) {
+  reviewPanel.classList.toggle("is-checking", on);
+  document.getElementById("review-session-label").textContent = on ? "Second review" : "Reviewing";
+  for (const el of [checkCommentRow, checkCloseBtn, checkNextBtn, checkFinishBtn, checkDoneBtn]) {
+    el.classList.toggle("hidden", !on);
+  }
+  // A review's own: the doubtful parts and their outlines (a saved page has
+  // neither), and the tick-box (checking a page clears the flag).
+  for (const el of [document.getElementById("review-part-nav"), document.getElementById("review-needs-review-label"),
+    document.getElementById("review-legend"), reviewMarksBtn]) {
+    el.classList.toggle("hidden", on);
+  }
+  if (!on) return;
+  for (const el of [reviewApproveBtn, reviewSkipBtn, reviewRetryBtn, reviewCancelBtn, reviewSendSecondBtn,
+    reviewBackBtn, reviewSaveSavedBtn, verifySuggestionHint, verifyPanel, ensemblePanel,
+    document.getElementById("verify-row"), document.getElementById("verify-model-hint"),
+    document.getElementById("review-engine-tag")]) {
+    el.classList.add("hidden");
+  }
+}
+
+function syncCheckButtons() {
+  if (!checkReview) return;
+  for (const el of [checkCloseBtn, checkFinishBtn, checkDoneBtn]) el.disabled = checkBusy;
+  checkNextBtn.disabled = checkBusy || checkReview.index >= checkReview.pages.length - 1;
+  reviewPrevPageBtn.disabled = checkBusy || checkReview.index <= 0;
+  // Nothing typed while a page is saved or opened: it would be taken as saved.
+  reviewMarkdown.readOnly = checkBusy;
+  checkCommentInput.readOnly = checkBusy;
+}
+
+// Whether the page on screen has an edit or a comment not saved yet.
+function checkPageChanged() {
+  if (!checkReview || !checkReview.page) return false;
+  const entry = checkReview.pages[checkReview.index];
+  return reviewMarkdown.value !== checkReview.loadedMarkdown ||
+    checkCommentInput.value.trim() !== (entry.comment || "");
+}
+
+// Closing the tab mid-check: the browser asks first if this page has
+// something not saved yet (moving between pages saves it).
+window.addEventListener("beforeunload", (e) => {
+  if (!checkPageChanged()) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+
+// An Error with the HTTP status of the refusal it reports.
+function httpError(res, message) {
+  const error = new Error(message);
+  error.status = res.status;
+  return error;
+}
+
+// Whether a refusal means this second review can't go on here: approved,
+// sent back or cancelled meanwhile (409 - not "someone else changed" it,
+// which is about one page), or gone with its book (404).
+function checkGone(err) {
+  return err.status === 404 || (err.status === 409 && !/^Someone else changed/.test(err.message));
+}
+
+// Why a second review can't be checked any more.
+function checkClosedText(info) {
+  const by = info.decided_by || info.reviewer_email;
+  if (info.status === "approved") {
+    return `${by} approved it${info.decided_at ? ` on ${formatDay(info.decided_at)}` : ""} - there's nothing left to check.`;
+  }
+  if (info.status === "sent_back") {
+    return `${by} sent it back to ${info.requested_by || "the first reviewer"} to fix. It comes back to ` +
+      "Second reviews on Data Store when they send it again.";
+  }
+  return "Its second review was cancelled - there's nothing to check.";
+}
+
+// Opens a second review on the review screen - from its link, Second reviews
+// or a book's card - at the first page not yet checked.
+let checkOpening = null;  // the token being opened, against a double click
+
+async function openCheck(token) {
+  if (reviewSessionId) {
+    showToast("Finish the review on screen first - or press Finish later and come back to it.");
+    return;
+  }
+  if (uploadConverting) {
+    showToast(`${uploadConverting} is still being converted - open the second review once it's done.`);
+    return;
+  }
+  if (checkOpening === token) return;
+  if (checkReview && checkReview.token === token) {
+    // Already open (on Data Store): bring it into view.
+    showTab("upload");
+    reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (checkReview) {
+    // Another book's check: its page on screen saved, then it makes way.
+    if (checkBusy || !(await saveCheckPage()) || !checkReview) return;
+    leaveCheckScreen();
+  }
+  checkOpening = token;
+  try {
+    await loadCheck(token);
+  } finally {
+    checkOpening = null;
+  }
+}
+
+async function loadCheck(token) {
+  showTab("upload");
+  uploadJob.start("Opening the second review…", "");
+  // Nothing to show after all: the form and lists come back (another book's
+  // check may have just made way).
+  const notOpened = () => {
+    setReviewFocus(false);
+    loadUnfinishedReviews();
+    loadSecondReviews();
+  };
+  let info;
+  try {
+    const res = await fetch(`/api/second-reviews/${encodeURIComponent(token)}`);
+    info = await res.json();
+    if (!res.ok) throw new Error(info.detail || "Couldn't open the second review");
+  } catch (err) {
+    notOpened();
+    uploadJob.finish({ state: "error", title: "Couldn't open the second review", meta: err.message, actions: [] });
+    return;
+  }
+  if (info.status !== "waiting" || !info.pages.length) {
+    notOpened();
+    uploadJob.finish({
+      state: "info",
+      title: `Second review of ${info.source_filename}`,
+      meta: info.pages.length ? checkClosedText(info) : "None of its pages are in the library any more.",
+      actions: [{ label: "Show in library", primary: true, onClick: () => showBookInLibrary(info.source_filename) }],
+    });
+    return;
+  }
+  checkReview = { token, info, pages: info.pages, index: -1, page: null };
+  const first = info.pages.findIndex((p) => !p.checked);
+  if (!(await showCheckPageAt(first >= 0 ? first : 0))) return;
+  setReviewFocus(true);  // the form and the "Opening…" card make way
+  reviewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// Brings page `index` (of checkReview.pages) up. False if it couldn't be
+// opened - which, for the first page, ends the check.
+async function showCheckPageAt(index) {
+  const check = checkReview;
+  const entry = check.pages[index];
+  checkBusy = true;
+  syncCheckButtons();
+  if (check.page) setReviewLoading(`Opening page ${entry.page_number}…`);
+  try {
+    const res = await fetch(`/api/second-reviews/${encodeURIComponent(check.token)}/pages/${entry.page_number}`);
+    const page = await res.json();
+    if (!res.ok) throw httpError(res, page.detail || `Couldn't open page ${entry.page_number}`);
+    if (checkReview !== check) return false;
+    check.index = index;
+    check.page = page;
+    showReviewPage({ ...page, confidence_spans: [], flagged_snippets: [], ensemble_diff: null, agreement_pct: null },
+      { check: true });
+    check.serverMarkdown = page.markdown;
+    check.loadedMarkdown = reviewMarkdown.value;  // a textarea normalises line endings
+    checkCommentInput.value = page.comment || "";
+    Object.assign(entry, { checked: page.checked, comment: page.comment, needs_review: page.needs_review,
+      changed_since_check: page.changed_since_check });
+    renderCheckHeader();
+    return true;
+  } catch (err) {
+    if (checkReview !== check) return false;
+    setReviewLoading("");
+    if (!check.page) {
+      endCheck({ state: "error", title: `Couldn't open the second review of ${check.info.source_filename}`, meta: err.message });
+    } else if (checkGone(err)) {
+      endCheck({ state: "info", title: `Second review of ${check.info.source_filename}`, meta: err.message });
+    } else {
+      showToast(err.message);
+    }
+    return false;
+  } finally {
+    checkBusy = false;
+    syncCheckButtons();
+  }
+}
+
+// The header and notes for the page on screen: how far the check has got,
+// what the first reviewer asked, and this page's comment from last round.
+function renderCheckHeader() {
+  const { info, pages, index, page } = checkReview;
+  const checked = pages.filter((p) => p.checked).length;
+  document.getElementById("review-file-name").textContent = info.source_filename;
+  document.getElementById("review-pages-bar").style.width =
+    `${pages.length ? Math.round((checked / pages.length) * 100) : 0}%`;
+  document.getElementById("review-pages-text").textContent = `${checked} of ${plural(pages.length, "page")} checked`;
+  reviewProgress.textContent = `Page ${page.page_number} of ${info.total_pages}${pages[index].checked ? " · ✓ checked" : ""}`;
+  if (page.changed_since_check) reviewProgress.textContent += " · changed since you checked it";
+  const from = info.requested_by || "The first reviewer";
+  const asked = info.note ? `${from}${info.round > 1 ? ", sending it again" : ""}: “${info.note}”`
+    : info.round > 1 ? `${from} sent it again after fixing the pages you commented on.` : "";
+  const note = document.getElementById("review-revisit-note");
+  note.textContent = asked;
+  note.classList.toggle("hidden", !asked);
+  checkCommentInput.placeholder = `Comment for ${info.requested_by || "the first reviewer"} on this page - optional`;
+  const previous = document.getElementById("check-previous-comment");
+  previous.textContent = page.previous_comment ? `Your comment on this page last time: “${page.previous_comment}”` : "";
+  previous.classList.toggle("hidden", !page.previous_comment);
+  // Checking a page clears its "needs review" flag: the badge follows.
+  reviewNeedsReviewCheckbox.checked = Boolean(page.needs_review);
+  renderReviewBadges();
+  syncCheckButtons();
+}
+
+// Saves the page on screen as the second reviewer left it - their edit,
+// their comment and, given `checked`, its tick - if anything changed. False
+// when it couldn't be (the reason is on screen).
+async function saveCheckPage({ checked } = {}) {
+  const check = checkReview;
+  if (!check || !check.page) return true;
+  const entry = check.pages[check.index];
+  const text = reviewMarkdown.value;
+  const edited = text !== check.loadedMarkdown;
+  const comment = checkCommentInput.value.trim();
+  const commented = comment !== (entry.comment || "");
+  const ticked = checked !== undefined && checked !== Boolean(entry.checked);
+  if (!edited && !commented && !ticked) return true;
+  checkBusy = true;  // the editor and the comment can't change while this is saved
+  syncCheckButtons();
+  reviewStatus.textContent = "";
+  try {
+    const res = await fetch(`/api/second-reviews/${encodeURIComponent(check.token)}/pages/${check.page.page_number}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(edited ? { markdown: text } : {}),
+        // The text they looked at: an edit or a tick is refused if the page
+        // has changed since - they'd be overwriting or vouching for text
+        // they haven't seen.
+        ...(edited || checked ? { base_markdown: check.serverMarkdown } : {}),
+        ...(commented ? { comment } : {}),
+        ...(checked !== undefined ? { checked } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw httpError(res, data.detail || "Couldn't save the page");
+    if (checkReview !== check) return false;
+    Object.assign(entry, { checked: data.checked, comment: data.comment, needs_review: data.needs_review,
+      changed_since_check: data.changed_since_check });
+    check.page = { ...check.page, ...data };
+    check.serverMarkdown = data.markdown;
+    check.loadedMarkdown = text;  // what was saved, as the editor held it
+    renderCheckHeader();  // the tick and the badges, as saved
+    return true;
+  } catch (err) {
+    if (checkReview !== check) return false;
+    if (err.status === 409 && /^Someone else changed/.test(err.message)) {
+      // Theirs, or stay with this page's text to copy it out first.
+      if (confirm(`${err.message}\n\nOpen their version now? Your changes to this page will be lost - ` +
+        "copy them first if you need them.")) {
+        checkBusy = false;
+        await showCheckPageAt(check.index);
+      } else {
+        reviewStatus.textContent = `Error: ${err.message}`;
+      }
+    } else if (checkGone(err)) {
+      // Approved, sent back or cancelled meanwhile - from another window - or
+      // the book deleted: there's nowhere left to save this page.
+      endCheck({ state: "info", title: `Second review of ${check.info.source_filename}`, meta: err.message });
+    } else {
+      reviewStatus.textContent = `Error: ${err.message}`;
+    }
+    return false;
+  } finally {
+    checkBusy = false;
+    if (checkReview === check) syncCheckButtons();
+  }
+}
+
+async function moveCheck(step) {
+  const check = checkReview;
+  if (!check || checkBusy) return;
+  const next = check.index + step;
+  if (next < 0 || next >= check.pages.length) return;
+  if (!(await saveCheckPage()) || checkReview !== check) return;
+  await showCheckPageAt(next);
+}
+
+// "✓ Checked, next": the page ticked (and saved), then the next one still to
+// check - or, when none is left, Finish.
+async function checkPageDone() {
+  const check = checkReview;
+  if (!check || checkBusy) return;
+  if (!(await saveCheckPage({ checked: true })) || checkReview !== check) return;
+  const later = check.pages.findIndex((p, i) => i > check.index && !p.checked);
+  const next = later >= 0 ? later : check.pages.findIndex((p) => !p.checked);
+  if (next >= 0) {
+    await showCheckPageAt(next);
+    return;
+  }
+  renderCheckHeader();
+  openCheckFinish();
+}
+
+checkDoneBtn.addEventListener("click", checkPageDone);
+checkNextBtn.addEventListener("click", () => moveCheck(1));
+checkFinishBtn.addEventListener("click", async () => {
+  if (!checkReview || checkBusy || !(await saveCheckPage())) return;
+  openCheckFinish();
+});
+checkCloseBtn.addEventListener("click", async () => {
+  const check = checkReview;
+  if (!check || checkBusy || !(await saveCheckPage()) || checkReview !== check) return;
+  const checked = check.pages.filter((p) => p.checked).length;
+  endCheck({
+    state: "info",
+    title: `Second review paused - ${check.info.source_filename}`,
+    meta: `${checked} of ${plural(check.pages.length, "page")} checked. Carry on any time from Second reviews at ` +
+      "the top of this tab.",
+  });
+});
+
+function showCheckFinishError(message) {
+  const el = document.getElementById("check-finish-error");
+  el.textContent = message;
+  el.classList.toggle("hidden", !message);
+}
+
+function openCheckFinish() {
+  const { info, pages } = checkReview;
+  const checked = pages.filter((p) => p.checked).length;
+  const comments = pages.filter((p) => p.comment).length;
+  document.getElementById("check-finish-summary").textContent =
+    `${info.source_filename}: ${checked} of ${plural(pages.length, "page")} checked, ${plural(comments, "comment")}` +
+    (info.missing_pages.length ? ` · not in the library: page ${info.missing_pages.join(", ")}` : "");
+  document.getElementById("check-finish-to").textContent = info.requested_by || "the first reviewer";
+  document.getElementById("check-finish-by").value =
+    (storage && storage.getItem(LS_CHECKER_NAME)) || info.reviewer_email;
+  document.getElementById("check-finish-note").value = "";
+  showCheckFinishError("");
+  checkSendBackBtn.disabled = false;
+  checkApproveBtn.disabled = false;
+  showDialog(checkFinishDialog);
+}
+
+// The verdict on the whole book: "approve", or "send-back" to the first
+// reviewer with the comments.
+async function decideCheck(decision) {
+  const check = checkReview;
+  if (!check) return;
+  const { info, pages } = check;
+  const to = info.requested_by || "the first reviewer";
+  const unchecked = pages.filter((p) => !p.checked).length;
+  const comments = pages.filter((p) => p.comment).length;
+  const note = document.getElementById("check-finish-note").value.trim();
+  const by = document.getElementById("check-finish-by").value.trim();
+  if (decision === "approve") {
+    if (unchecked && !confirm(`${plural(unchecked, "page")} not checked yet. Approve ${info.source_filename} anyway?`)) return;
+    if (comments && !confirm(`You left ${plural(comments, "comment")}. Approve anyway? To have ${to} fix ` +
+      `${comments === 1 ? "it" : "them"} first, choose Send back.`)) return;
+  } else if (!comments && !note) {
+    showCheckFinishError(`Leave a comment on the pages to fix, or a note here, so ${to} knows what to change.`);
+    return;
+  }
+  if (storage && by) storage.setItem(LS_CHECKER_NAME, by);
+  checkSendBackBtn.disabled = true;
+  checkApproveBtn.disabled = true;
+  try {
+    const res = await fetch(`/api/second-reviews/${encodeURIComponent(check.token)}/${decision}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decided_by: by, note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw httpError(res, data.detail || "Couldn't finish the second review");
+    closeDialog(checkFinishDialog);
+    const approved = decision === "approve";
+    // The first reviewer gave an email ("Malee <malee@example.com>", say):
+    // offer the ready-written news, to that address.
+    const tellTo = emailIn(info.requested_by);
+    const tell = tellTo ? secondReviewDecisionEmail({
+      to: tellTo, book: info.source_filename, approved, by: data.decided_by, note,
+      comments: data.comments, link: `${siteOrigin()}/#search`,
+    }) : "";
+    endCheck({
+      state: approved ? "done" : "info",
+      title: approved ? `Second review approved - ${info.source_filename}` : `Sent back - ${info.source_filename}`,
+      meta: approved
+        ? `Checked by ${data.decided_by}. It can be marked ready for publish and exported as the final Word file now.`
+        : (data.comments
+          ? `${plural(data.comments, "page")} with comments marked “needs review” for ${to}.`
+          : `Your note goes to ${to}.`) + " It comes back to Second reviews when they send it again.",
+      actions: [
+        { label: "Show in library", primary: true, onClick: () => showBookInLibrary(info.source_filename) },
+        ...(tell ? [{ label: `✉ Tell ${tellTo}`, onClick: () => openMailto(tell) }] : []),
+      ],
+    });
+  } catch (err) {
+    if (checkReview === check && checkGone(err)) {
+      // Decided or cancelled in another window, or the book deleted.
+      endCheck({ state: "info", title: `Second review of ${info.source_filename}`, meta: err.message });
+      return;
+    }
+    showCheckFinishError(err.message);
+    checkSendBackBtn.disabled = false;
+    checkApproveBtn.disabled = false;
+  }
+}
+
+checkApproveBtn.addEventListener("click", () => decideCheck("approve"));
+checkSendBackBtn.addEventListener("click", () => decideCheck("send-back"));
+document.getElementById("check-finish-keep-btn").addEventListener("click", () => closeDialog(checkFinishDialog));
+
+// Takes the check off the review screen, leaving it as a review finds it.
+function leaveCheckScreen() {
+  stopReadAloud();
+  if (typeDialogOpen()) closeTypeItIn();
+  if (checkFinishDialog.open) closeDialog(checkFinishDialog);
+  setReviewLoading("");
+  checkReview = null;
+  checkBusy = false;
+  reviewMarkdown.readOnly = false;
+  checkCommentInput.readOnly = false;
+  checkCommentInput.value = "";
+  reviewStatus.textContent = "";
+  reviewPanel.classList.add("hidden");
+  setCheckMode(false);
+  for (const id of ["review-revisit-note", "check-previous-comment", "review-no-scan"]) {
+    document.getElementById(id).classList.add("hidden");
+  }
+  reviewImage.classList.remove("hidden");
+  reviewImageViewport.classList.remove("hidden");
+}
+
+// Closes the check: the review screen goes, the form comes back with a card
+// saying how it ended.
+function endCheck({ state = "info", title, meta = "", actions = null }) {
+  const check = checkReview;
+  leaveCheckScreen();
+  setReviewFocus(false);
+  const name = check ? check.info.source_filename : "";
+  uploadJob.finish({
+    state, title, meta,
+    actions: actions || (name ? [{ label: "Show in library", primary: true, onClick: () => showBookInLibrary(name) }] : []),
+  });
+  loadBooks();
+  loadUnfinishedReviews();
+  loadSecondReviews();
+}
 
 // --- Search: every stored page, by keyword. A result shows where the page
 // is and the matching excerpt, and opens the page itself in place. ---
@@ -2790,8 +3545,16 @@ function formatDay(iso) {
 function docxExportBlocker(book) {
   if (book.pages_stored < book.total_pages) return "Some pages haven't been converted yet - resume the review first.";
   if (book.needs_review_count) return `${plural(book.needs_review_count, "page")} still need review - check and save them first.`;
+  if (secondReviewBlocker(book.second_review)) return secondReviewBlocker(book.second_review);
   if (!book.ready_for_publish) return "Mark this book ready for publish first.";
   return "";
+}
+
+// "Mark ready for publish" waits for an open second review (unmarking never does).
+function syncPublishButton(button, book) {
+  const blocker = book.ready_for_publish ? "" : secondReviewBlocker(book.second_review);
+  button.disabled = Boolean(blocker);
+  button.title = blocker;
 }
 
 function syncDocxExportButton(button, book) {
@@ -2806,7 +3569,8 @@ function syncDocxExportButton(button, book) {
 function bookBadgesHtml(book) {
   return (book.needs_review_count
     ? `<span class="badge badge-needs-review">${plural(book.needs_review_count, "page")} to review</span>` : "") +
-    (book.resumable ? `<span class="badge badge-resumable">Incomplete</span>` : "");
+    (book.resumable ? `<span class="badge badge-resumable">Incomplete</span>` : "") +
+    secondReviewBadgeHtml(book.second_review);
 }
 
 function publishButtonLabel(book) {
@@ -2816,6 +3580,7 @@ function publishButtonLabel(book) {
 function renderBookCard(book) {
   const card = document.createElement("div");
   card.className = "book-card" + (book.needs_review_count ? " needs-review" : "");
+  const second = book.second_review;
   const kind = fileKind(book.source_filename);
   const confidence = confidenceText(book.avg_confidence);
   const pagesText = book.pages_stored === book.total_pages
@@ -2843,6 +3608,14 @@ function renderBookCard(book) {
     `<div class="book-actions">` +
     (book.resumable
       ? `<button class="btn-sm resume-book-btn" type="button">▶ Resume conversion</button>` : "") +
+    // Its second review: to check (anyone may be the second reviewer - there
+    // are no accounts), or sent back to fix and send again.
+    (second && second.status === "waiting"
+      ? `<button class="btn-sm open-check-btn" type="button" ` +
+        `title="Sent to ${escapeHtml(second.reviewer_email)} - check it page by page">Open second review</button>` : "") +
+    (second && second.status === "sent_back"
+      ? `<button class="btn-sm send-again-btn" type="button" ` +
+        `title="Fixed the pages they commented on? Send it to ${escapeHtml(second.reviewer_email)} again">Send again…</button>` : "") +
     `<button class="ghost btn-sm view-book-btn" type="button" aria-expanded="false">View pages</button>` +
     `<details class="menu export-menu">` +
     `<summary class="btn ghost btn-sm">Export</summary>` +
@@ -2865,6 +3638,13 @@ function renderBookCard(book) {
     `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="15.5" cy="10" r="1.5"/></svg>` +
     `</summary>` +
     `<div class="menu-items menu-right">` +
+    (secondReviewOpen(second)
+      ? `<button class="copy-check-link-btn" type="button">Copy second review link</button>` +
+        `<button class="cancel-check-btn" type="button">Cancel second review…</button>`
+      : `<button class="send-second-btn" type="button"` +
+        (book.resumable ? ` disabled title="Finish reviewing it page by page first"` : "") +
+        `>Send for second review…</button>`) +
+    `<div class="menu-sep"></div>` +
     `<button class="menu-danger delete-book-btn" type="button">Delete book…</button>` +
     `</div>` +
     `</details>` +
@@ -2906,7 +3686,7 @@ function renderBookCard(book) {
     try {
       const res = await fetch(`/api/books/${book.id}`);
       const data = await res.json();
-      renderChunks(chunksEl, data.chunks);
+      renderChunks(chunksEl, data.chunks, data.review_comments || {});
       chunksEl.classList.remove("hidden");
       viewBtn.textContent = "Hide pages";
       viewBtn.setAttribute("aria-expanded", "true");
@@ -2965,9 +3745,33 @@ function renderBookCard(book) {
     } catch (err) {
       statusEl.textContent = `Error: ${err.message}`;
     } finally {
-      publishBtn.disabled = false;
+      syncPublishButton(publishBtn, book);
     }
   });
+  syncPublishButton(publishBtn, book);
+
+  // --- Its second review (see "Second review" further down) ---
+  const openCheckBtn = card.querySelector(".open-check-btn");
+  if (openCheckBtn && second) openCheckBtn.addEventListener("click", () => openCheck(second.token));
+  const sendAgainBtn = card.querySelector(".send-again-btn");
+  if (sendAgainBtn && second) {
+    sendAgainBtn.addEventListener("click", () => openSecondReviewDialog(book, { again: second }));
+  }
+  const sendSecondBtn = card.querySelector(".send-second-btn");
+  if (sendSecondBtn) sendSecondBtn.addEventListener("click", () => openSecondReviewDialog(book));
+  const copyCheckLinkBtn = card.querySelector(".copy-check-link-btn");
+  if (copyCheckLinkBtn && second) {
+    copyCheckLinkBtn.addEventListener("click", async () => {
+      await copyText(secondReviewLink(siteOrigin(), second.token));
+      showToast("Link copied");
+    });
+  }
+  const cancelCheckBtn = card.querySelector(".cancel-check-btn");
+  if (cancelCheckBtn && second) {
+    cancelCheckBtn.addEventListener("click", () => cancelSecondReview(second, (message) => {
+      statusEl.textContent = `Error: ${message}`;
+    }));
+  }
 
   const deleteBtn = card.querySelector(".delete-book-btn");
   deleteBtn.addEventListener("click", async () => {
@@ -3109,6 +3913,7 @@ function wireLabelControls(card, book, statusEl) {
 document.getElementById("refresh-books-btn").addEventListener("click", loadBooks);
 loadBooks();
 loadUnfinishedReviews();
+loadSecondReviews();
 
 const outputModeCopyPasteRadio = document.getElementById("output-mode-copy-paste");
 const outputModeGenerativeRadio = document.getElementById("output-mode-generative");
@@ -3249,18 +4054,7 @@ function renderSources(sources) {
 }
 
 document.getElementById("chat-copy-btn").addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(chatResultText);
-  } catch {
-    // No clipboard access (an http:// tunnel, an old browser): the
-    // selection-based copy still works there.
-    const scratch = document.createElement("textarea");
-    scratch.value = chatResultText;
-    document.body.appendChild(scratch);
-    scratch.select();
-    document.execCommand("copy");
-    scratch.remove();
-  }
+  await copyText(chatResultText);
   showToast("Copied");
 });
 
@@ -3925,4 +4719,15 @@ document.getElementById("qna-done-btn").addEventListener("click", async () => {
     const tab = tabFromHash(location.hash);
     if (tab) showTab(tab);
   });
+}
+
+// A second reviewer's link (/?second-review=<token> - see secondReviewLink in
+// render.js) opens that book's check; the address goes back to plain Data
+// Store, so reloading later doesn't open it again.
+{
+  const token = typeof location !== "undefined" ? secondReviewTokenFrom(location.search) : "";
+  if (token) {
+    if (typeof history !== "undefined") history.replaceState(null, "", `${location.pathname}#${TAB_HASH.upload}`);
+    openCheck(token);
+  }
 }

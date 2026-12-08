@@ -538,6 +538,7 @@ a.ghost:hover,
 
 input[type="text"],
 input[type="password"],
+input[type="email"],
 input[type="number"],
 select,
 textarea {
@@ -568,6 +569,7 @@ select:disabled {
 
 input[type="text"],
 input[type="password"],
+input[type="email"],
 input[type="file"],
 textarea {
   flex: 1;
@@ -1733,6 +1735,20 @@ kbd {
   margin: 0;
   min-height: 0;
 }
+/* Nothing to say: no room kept for it, so the buttons wrap only when they
+   must. */
+.review-actions .status:empty { flex-basis: 0; }
+/* The two Approve buttons stay together at the end of the bar - wrapped, on
+   the right of the next line - however narrow it gets. */
+.review-approve-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+/* In a second review neither is shown: nothing to take up room with. */
+.review-approve-group:not(:has(> :not(.hidden))) { display: none; }
 .review-actions .checkbox-label { white-space: nowrap; }
 #review-approve-btn { font-weight: 600; }
 
@@ -2779,3 +2795,49 @@ mark.confidence-check { background: var(--confidence-check); }
 
 /* "Handwritten question slips? Use the QnA tab" under Data Store's heading. */
 .slips-pointer { margin: 0.4rem 0 0; }
+
+/* --- Second review: a finished book sent to someone else to double-check
+   (see backend/second_review.py and the "Second review" part of app.js). --- */
+.second-review-book { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.second-review-fields { display: grid; gap: 0.3rem; }
+.second-review-fields .hint.small { margin: 0 0 0.3rem; }
+.second-review-fields label { margin-top: 0.35rem; font-size: 0.88rem; font-weight: 600; }
+.second-review-fields label .hint { font-weight: 400; }
+.second-review-fields input,
+.second-review-fields textarea,
+.second-review-sent input { width: 100%; min-width: 0; }
+.second-review-fields textarea { resize: vertical; font-family: var(--font); font-size: 0.95rem; }
+.second-review-sent { display: grid; gap: 0.5rem; }
+.second-review-sent p { margin: 0; }
+.second-review-sent input { color: var(--fg-muted); font-size: 0.85rem; }
+/* The first reviewer's note (or the second reviewer's), in Second reviews. */
+.second-review-note { color: var(--fg-muted); font-size: 0.85rem; font-style: italic; overflow-wrap: anywhere; }
+
+/* Check mode: the comment for the first reviewer, in the action bar (where a
+   review's own controls were), and the one left on this page last round. */
+#review-panel.is-checking .review-session { border-bottom-color: var(--success); }
+.check-comment-row { display: flex; flex: 1 1 22rem; min-width: 0; }
+.check-comment-row textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.25rem;
+  max-height: 8rem;
+  resize: vertical;
+  font-family: var(--font);
+  font-size: 0.95rem;
+}
+#review-panel.is-checking .review-actions .status { flex: 0 1 auto; }
+.check-previous-comment,
+.chunk-review-comment {
+  margin: 0;
+  padding: 0.5rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+/* A book sent back: its second reviewer's comment on the page (View pages). */
+.chunk-review-comment { margin: 0.4rem 0 0.5rem; }
+.check-previous-comment { margin: 0 0 0.75rem; }
+.review-no-scan { margin: 2.5rem 1rem; text-align: center; }

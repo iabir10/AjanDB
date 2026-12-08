@@ -97,7 +97,9 @@ test("'Previous page' opens a page already saved; the page waiting keeps its edi
   await editor.fire("input");
   await app.fireDocument("keydown", { key: "Enter", ctrlKey: true });
   await app.settle();
-  assert.deepEqual(saves, [{ markdown: "Page one, corrected", needs_review: false }]);
+  // With the text it was opened with: refused if someone else changed it since.
+  assert.deepEqual(saves, [{ markdown: "Page one, corrected", needs_review: false,
+    base_markdown: "Page one as approved" }]);
   // ...and page 2 comes back exactly as it was left.
   assert.equal(editor.value, PAGE_2.markdown.replace("lost", "calm"));
   assert.equal(app.$("review-progress").textContent, "Page 2 of 3");

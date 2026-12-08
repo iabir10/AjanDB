@@ -118,6 +118,8 @@ def test_completes_after_last_page_and_cleans_up_temp_file(tmp_path):
     assert result["done"] is True
     assert result["total_saved"] == 3
     assert result["category"] == "Uncategorized"  # no API key in the test environment
+    # The book as the library has it, for "send for a second review".
+    assert (result["source_filename"], result["total_pages"]) == ("book.pdf", 3)
     assert result["log"][-1] == "Finished: 3 page(s) saved"
     assert not os.path.exists(session_pdf)
     with pytest.raises(KeyError):
