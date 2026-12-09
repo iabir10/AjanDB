@@ -91,7 +91,41 @@ then convert the next (`_advance()`); `retry()` re-attempts a failed conversion;
 ends the session, keeping already-approved pages. Every response includes a running `log`
 for the frontend's live console.
 
-**Storage** (`webapp/backend/db.py`) — SQLite + FTS5. `list_books()` / `get_book_chunks()`
+**Printed lines kept** (2026-12-09, at Jip's request: "make the right window have the same
+newlines and punctuation as the PDF, easier to review"): a scanned page's text keeps the page's
+own line breaks and punctuation. Line N of the text in the review is line N of the scan, with a
+blank line between paragraphs. The vision prompt asks for each printed line and every
+punctuation mark exactly as printed, and classical OCR keeps each paragraph's lines
+(`paragraphs.keep_lines`, via `build_doc_items(keep_lines=True)`). Such pages are flagged
+`documents.lines_kept` (`convert._lines_kept`). The book's outputs (Word and Markdown exports
+through `main._for_export`, and Data Generation through `book_compiler.retrieve_matches`) join
+those lines back into paragraphs (`page_text.py`, using `paragraphs.reflow`): Thai without a
+space, a word split by a hyphen mended. A paragraph is joined only if its lines are wrapped
+prose, judged against how much a full line of the same book holds, so verse, chants, lists and
+headings keep their lines. Pages from before (`lines_kept` 0) and text files are left as they
+were. Search joins lines first (`thai_search.flow`), so a phrase that wraps onto the next line
+is found. The pipeline's own command-line Word output joins them too (`paragraphs.reflow_items`).
+A book made entirely of short-line verse would be wrongly joined; that's a known limit. Where a printed line ends between two Thai phrases, the
+phrase space is hidden by the line's end, so the vision models are asked to end such a line
+with a space. `join_lines` (and search's `flow`) then joins with a space, while a break inside
+a phrase joins without one. A line-end hyphen between Thai letters only split a word and is
+removed. After a Latin letter it stays ("well-known"), because dropping a real hyphen is worse
+than keeping a split one: "exam-ple" then reads as printed, and a search for "example" won't
+find it. The app opens the database once at startup (the `_lifespan` hook in main.py), so the
+one-time search-index rebuild after an update happens before the first request, not inside it.
+
+**Storage** (`webapp/backend/db.py`) — SQLite + FTS5. **Search** (2026-12-08): Thai has no
+spaces between words, and FTS5's tokenizer saw a whole Thai sentence as one word, so no Thai
+word inside a sentence could be found. The index (`documents_search`, which replaced
+`documents_fts`) now keeps its own copy of each page with Thai split into words by pythainlp
+and a zero-width space between them (`thai_search.py`). The tokenizer treats that space as a
+separator and Thai vowel and tone marks as part of a word, so ไม่ and ไม้ stay different
+words. Triggers call the SQL function `thai_index_form`, which `get_connection` registers,
+so every connection that writes pages must come from `db.get_connection`. Queries are split
+the same way. A Thai piece is also looked for as plain text (`instr`) after the word
+matches, which finds part of a compound word (อดทน in ความอดทน) and very short words. Old
+databases are re-indexed once (`PRAGMA user_version` 1). Data Generation's topic search
+splits Thai instructions the same way. `list_books()` / `get_book_chunks()`
 group chunks by `(source_filename, total_pages)` and dedupe re-uploaded pages via a
 `_LATEST_PER_PAGE_CTE` (most-recent row per page wins) — re-uploading doesn't delete the
 old row, it just becomes an unused extra one that browsing/export ignore. Two separate tables, both keyed the same way, hold per-book state that doesn't fit the
@@ -324,11 +358,15 @@ two would break the overlay's alignment with the real text.
   1. **Per-line confidence** (original, always on regardless of the toggle) — any text whose
      own OCR/vision confidence is <100%.
   2. **Automatic cross-provider check** (`review._cross_provider_disagreement_flags`) — a
-     second vision-LLM call against whichever provider *wasn't* used for the primary
-     conversion, diffed the same way "Verify with second model" always has been. Always
-     resolves its key from the backend's environment (`ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) —
-     there's no browser-supplied-key path for a provider the session isn't already using — so
-     it's silently skipped without one, never blocking a page.
+     second vision-LLM call against another provider than the one used for the primary
+     conversion (the first of Claude, GPT and Grok there's a key for), diffed the same way
+     "Verify with second model" always has been. Since 2026-12-08 it uses the keys the
+     reviewer's browser sent with the review (`session["api_keys"]`, held in memory only and
+     never in the saved settings, via `review._provider_key`), with the server's own
+     `*_API_KEY` as a fallback. Before, it read only the server's keys, so on a server with
+     keys only in browsers it never ran, without a word. Now, when it can't run, the page's
+     `check_notes` say why (shown above the editor), and the page is still never blocked. The
+     ensemble check (`_run_ensemble_verification`) works the same way.
   3. **Tesseract cross-check** (`review._tesseract_cross_check_flags`, vision-engine pages
      only) — runs classical OCR on the same rendered page image already used for the
      vision-LLM pass and flags disagreements. Free and local, no API key needed, so it always

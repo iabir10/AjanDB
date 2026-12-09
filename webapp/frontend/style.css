@@ -3037,3 +3037,13 @@ body[data-role="viewer"] .label-remove-btn { display: none !important; }
     overflow-y: auto;
   }
 }
+
+/* A review check that's on but didn't run on this page (a missing key). */
+.check-notes {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 0.9rem;
+}

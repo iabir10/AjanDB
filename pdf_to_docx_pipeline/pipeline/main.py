@@ -25,7 +25,7 @@ from . import extract, ocr, handwriting, assemble, paragraphs
 
 
 def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
-                     handwriting_threshold: float = 0.85, progress=None):
+                     handwriting_threshold: float = 0.85, progress=None, keep_lines: bool = False):
     """Runs stages 1-3 (extraction, OCR, handwriting detection) and returns
     the ordered content items plus run stats, without assembling a .docx -
     split out from run() so other consumers (e.g. a markdown converter) can
@@ -35,7 +35,12 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
     `progress`, if given, is called as progress(page_number, total_pages)
     (0-indexed page_number) each time processing moves onto a new page -
     OCR can take long enough per page that a caller with no feedback until
-    the whole document finishes looks hung."""
+    the whole document finishes looks hung.
+
+    `keep_lines`: an OCR'd paragraph keeps the page's own line breaks (see
+    paragraphs.keep_lines) - for checking the text beside the scan, line by
+    line, as the web app's review does. Otherwise its lines are joined into
+    flowing text, as a .docx wants."""
     total_pages = fitz.open(pdf_path).page_count
     blocks = extract.extract_pdf(pdf_path)
 
@@ -85,7 +90,8 @@ def build_doc_items(pdf_path: str, langs: str = ocr.DEFAULT_LANGS,
             def flush_paragraph():
                 if not paragraph:
                     return
-                text, pieces = paragraphs.join_lines([line["text"] for line in paragraph])
+                texts = [line["text"] for line in paragraph]
+                text, pieces = paragraphs.keep_lines(texts) if keep_lines else paragraphs.join_lines(texts)
                 if text:
                     boxes = [box_of(line) for line in paragraph]
                     known = [b for b in boxes if b]

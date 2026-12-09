@@ -277,12 +277,14 @@
             <label class="checkbox-label">
               <input type="checkbox" id="auto-validate-checkbox" disabled>
               <span>Second-model validation
-                <span class="option-help">Cross-checks flagged pages with another model - extra API calls.</span></span>
+                <span class="option-help">Cross-checks flagged pages with another model - extra API calls. Uses your
+                  key for a second provider (Claude, GPT or Grok) under API keys.</span></span>
             </label>
             <label class="checkbox-label">
               <input type="checkbox" id="ensemble-verify-checkbox" disabled>
               <span>Verify with a model ensemble
-                <span class="option-help">Two models read every scanned page and their disagreements are marked - about twice the cost and time.</span></span>
+                <span class="option-help">Two models read every scanned page and their disagreements are marked - about twice the cost and time.
+                  Needs both a Claude and a GPT key under API keys.</span></span>
             </label>
             <label class="checkbox-label">
               <input type="checkbox" id="enable-read-aloud-checkbox" checked disabled>
@@ -340,6 +342,9 @@
         </div>
       </div>
       <p id="review-revisit-note" class="revisit-note hidden" role="status"></p>
+      <!-- A check turned on for this review (second-model validation, the
+           ensemble) that didn't run on this page, and why - a missing key, say. -->
+      <p id="review-check-notes" class="check-notes hidden" role="status"></p>
       <!-- Second review: the comment left on this page last round. -->
       <p id="check-previous-comment" class="check-previous-comment hidden"></p>
       <div class="review-toolbar">

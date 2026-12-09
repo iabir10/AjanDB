@@ -204,25 +204,48 @@ def _diff_flags(a: str, b: str) -> list[str]:
             if seg["tag"] != "equal" and seg.get("a", "").strip()]
 
 
-def _cross_provider_disagreement_flags(session: dict, page_index: int, chunk: dict) -> list[str]:
+# The server's own key for each provider - only a fallback: on a server set up
+# the way this one is meant to be (keys only in people's browsers) there are
+# none, and the checks below use the keys the reviewer's browser sent.
+_PROVIDER_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "xai": "XAI_API_KEY"}
+_PROVIDER_NAMES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok"}
+
+
+def _provider_key(session: dict, provider: str) -> str | None:
+    """The key to call `provider` with for this session: the one the
+    reviewer's browser sent (held only in this session's memory, never
+    saved - see start()), else the server's own."""
+    return (session.get("api_keys") or {}).get(provider) or os.environ.get(_PROVIDER_KEY_ENV_VAR[provider])
+
+
+def _cross_provider_disagreement_flags(session: dict, page_index: int, chunk: dict,
+                                       notes: list | None = None) -> list[str]:
     """Automatic version of verify_second_opinion (see that function's own
     docstring for why a second, independently-run model is a stronger
     signal than either engine's own confidence score) - runs for any page
     whose own confidence is below 100%, regardless of which engine produced
-    it, instead of only when a reviewer opts in. Always resolves its API
-    key from the backend's own environment, never a browser-supplied one:
-    there's no mechanism for a reviewer to hand this session a *second*
-    provider's key mid-review (the session already has one key, for its own
-    engine/provider). Silently skipped - never blocks or fails page
-    conversion - if that environment key isn't configured; a human can
-    still run "Verify with second model" manually with a browser-supplied
-    key from the review UI. This is the one check here that costs a real
-    API call automatically - see CONTEXT.md's Known limitations."""
-    cross_provider = "openai" if (session["provider"] or "anthropic") == "anthropic" else "anthropic"
-    env_var = "OPENAI_API_KEY" if cross_provider == "openai" else "ANTHROPIC_API_KEY"
-    api_key = os.environ.get(env_var)
-    if not api_key:
+    it, instead of only when a reviewer opts in. Skipped - never blocks or
+    fails page conversion - when there's no key for another provider; a
+    human can still run "Verify with second model" manually from the review
+    UI. This is the one check here that costs a real API call automatically
+    - see CONTEXT.md's Known limitations.
+
+    (Since 2026-12-08: the "other" provider is the first of Claude, GPT and
+    Grok - other than the session's own - that there's a key for, the
+    browser's keys first; see _provider_key. When there's none, `notes`
+    says so instead of the check quietly not happening.)"""
+    # A classical-engine page was read by Tesseract, not by any model - so
+    # every provider counts as "another" one (the provider picker still has
+    # a value then, which mustn't rule out the reviewer's only key).
+    own = (session["provider"] or "anthropic") if session.get("engine") == "vision" else None
+    others = [p for p in ("anthropic", "openai", "xai") if p != own]
+    cross_provider = next((p for p in others if _provider_key(session, p)), None)
+    if cross_provider is None:
+        if notes is not None:
+            notes.append("Second-model validation didn't run: it needs a key for another model (" +
+                         " or ".join(_PROVIDER_NAMES[p] for p in others) + ") under API keys.")
         return []
+    api_key = _provider_key(session, cross_provider)
 
     tmp_pdf = convert.extract_single_page_pdf(session["pdf_path"], page_index)
     try:
@@ -230,6 +253,9 @@ def _cross_provider_disagreement_flags(session: dict, page_index: int, chunk: di
             tmp_pdf, provider=cross_provider, api_key=api_key, dpi=session["dpi"])
     except Exception as e:
         _log(session, f"Automatic cross-check against {cross_provider} skipped: {e}")
+        if notes is not None:
+            notes.append(f"Second-model validation with {_PROVIDER_NAMES[cross_provider]} failed: "
+                         f"{redact_keys(str(e))[:200]}")
         return []
     finally:
         os.unlink(tmp_pdf)
@@ -362,7 +388,6 @@ def _run_cross_checks_with_timeout(jobs: list) -> list:
     return results
 
 
-_ENSEMBLE_API_KEY_ENV_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
 
 # Below this word-tokenization agreement between pythainlp's "newmm" and
 # "longest" engines, a Thai disagreement span is additionally marked
@@ -387,7 +412,8 @@ def _annotate_thai_divergence(spans: list[dict]) -> None:
             span["high_divergence"] = True
 
 
-def _run_ensemble_verification(session: dict, page_index: int, chunk: dict) -> dict | None:
+def _run_ensemble_verification(session: dict, page_index: int, chunk: dict,
+                               notes: list | None = None) -> dict | None:
     """Transcribes this page independently with both ensemble providers
     (see ensemble_verify.py) and diffs them against each other - unlike
     _cross_provider_disagreement_flags above (a single extra call against
@@ -402,11 +428,10 @@ def _run_ensemble_verification(session: dict, page_index: int, chunk: dict) -> d
     exactly true for a vision-engine session and a full two fresh calls for
     a classical one.
 
-    Resolves API keys from the backend's own environment only (same "no
-    mechanism for a reviewer to hand this session a second provider's key
-    mid-review" rule _cross_provider_disagreement_flags already follows) -
-    returns None (logged, not an error) if a needed key isn't configured,
-    or if a call fails/times out, never a reason to fail or delay the page
+    Resolves API keys through _provider_key (the keys the reviewer's
+    browser sent, the server's own as a fallback) - returns None (logged,
+    and said in `notes`, not an error) if a needed key is missing, or if a
+    call fails/times out, never a reason to fail or delay the page
     itself. Uses the same bounded-concurrency timeout as the other
     API-calling cross-checks (see _CROSS_CHECK_TIMEOUT_SECONDS). Each
     concurrent call re-extracts its own single-page copy of the PDF (same
@@ -420,14 +445,19 @@ def _run_ensemble_verification(session: dict, page_index: int, chunk: dict) -> d
         outputs[session["provider"]] = chunk["markdown"]
         to_call = [p for p in ensemble_verify.DEFAULT_ENSEMBLE_PROVIDERS if p != session["provider"]]
 
-    missing_keys = [p for p in to_call if not os.environ.get(_ENSEMBLE_API_KEY_ENV_VAR[p])]
+    # Keys: the browser's (see _provider_key), the server's as a fallback.
+    missing_keys = [p for p in to_call if not _provider_key(session, p)]
     if missing_keys:
         _log(session, f"Ensemble verification skipped - missing API key(s) for: {', '.join(missing_keys)}")
+        if notes is not None:
+            notes.append("The model ensemble didn't run: it needs a " +
+                         " and a ".join(_PROVIDER_NAMES[p] for p in missing_keys) + " key under API keys.")
         return None
+    failures = []
 
     def _call(provider):
         try:
-            api_key = os.environ.get(_ENSEMBLE_API_KEY_ENV_VAR[provider])
+            api_key = _provider_key(session, provider)
             tmp_pdf = convert.extract_single_page_pdf(session["pdf_path"], page_index)
             try:
                 result = ensemble_verify.convert_page_ensemble(tmp_pdf, providers=(provider,),
@@ -438,6 +468,7 @@ def _run_ensemble_verification(session: dict, page_index: int, chunk: dict) -> d
             return provider, result[provider]
         except Exception as e:
             _log(session, f"Ensemble verification against {provider} skipped: {e}")
+            failures.append(f"{_PROVIDER_NAMES[provider]}: {redact_keys(str(e))[:200]}")
             return None
 
     jobs = [(lambda p=p: _call(p)) for p in to_call]
@@ -448,6 +479,9 @@ def _run_ensemble_verification(session: dict, page_index: int, chunk: dict) -> d
 
     if len(outputs) < 2:
         _log(session, "Ensemble verification skipped - a provider call failed, timed out, or was skipped")
+        if notes is not None:
+            notes.append("The model ensemble couldn't finish" +
+                         (f" - {'; '.join(failures)}" if failures else " in time") + ".")
         return None
 
     diff = ensemble_verify.diff_ensemble(outputs)
@@ -483,9 +517,20 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
     chunk = chunks[0]  # exactly one page in -> exactly one chunk out
 
     extra_flags = []
+    check_notes = []  # why a check that's on didn't run (see the checks above)
     needs_ocr_or_vision = chunk["confidence"] is not None and chunk["confidence"] < 100
     if session["auto_validate"] and needs_ocr_or_vision:
-        jobs = [lambda: _cross_provider_disagreement_flags(session, page_index, chunk)]
+        # Its own notes list: a call still running when the time is up
+        # finishes in the background, and must not change this page's notes
+        # after the page has been handed out.
+        cross_notes = []
+
+        def cross_check():
+            # Wrapped, so a result that came back in time can be told from
+            # the [] a timeout or an error leaves (see below).
+            return ("done", _cross_provider_disagreement_flags(session, page_index, chunk, cross_notes))
+
+        jobs = [cross_check]
         if session["engine"] == "vision":
             extra_flags += _tesseract_cross_check_flags(png_bytes, chunk["markdown"], session["langs"])
             if ((session["provider"] or "anthropic") == "openai"
@@ -494,8 +539,15 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
                 # probabilities; asking a current (reasoning) model would
                 # just fail, so the check is skipped for those.
                 jobs.append(lambda: _openai_logprob_flags(png_bytes, session["model"], session["api_key"]))
-        for flags in _run_cross_checks_with_timeout(jobs):
+        cross_result, *other_results = _run_cross_checks_with_timeout(jobs)
+        for flags in other_results:
             extra_flags += flags
+        if isinstance(cross_result, tuple):
+            extra_flags += cross_result[1]
+            check_notes.extend(cross_notes)
+        else:
+            check_notes.append("Second-model validation didn't finish on this page (it ran out of time "
+                               "or stopped with an error - see the log).")
 
     # Ensemble verification (own opt-in, separate from auto_validate above)
     # - see _run_ensemble_verification's docstring for why it's kept as its
@@ -506,7 +558,7 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
     # so this isn't always highlightable the same way flagged_snippets is.
     ensemble_diff = None
     if session["ensemble_verify"] and needs_ocr_or_vision:
-        ensemble_diff = _run_ensemble_verification(session, page_index, chunk)
+        ensemble_diff = _run_ensemble_verification(session, page_index, chunk, check_notes)
     has_ensemble_disagreement = ensemble_diff is not None and any(
         s["agreement"] == "none" for s in ensemble_diff["spans"])
 
@@ -539,13 +591,18 @@ def _convert_one_page(session: dict, page_index: int) -> dict:
         # see ensemble_verify.diff_ensemble for the span shape.
         "ensemble_diff": ensemble_diff["spans"] if ensemble_diff else None,
         "agreement_pct": ensemble_diff["agreement_pct"] if ensemble_diff else None,
+        # Its text keeps the scan's printed lines (see convert._lines_kept).
+        "lines_kept": bool(chunk.get("lines_kept")),
+        # Why a check the reviewer turned on didn't run on this page (a
+        # missing key, a failed call) - shown on the page, not just logged.
+        "check_notes": check_notes,
     }
 
 
 def start(pdf_path: str, filename: str, engine: str = "classical", provider: str = None,
           model: str = None, langs: str = None, category: str = None, api_key: str = None,
           auto_validate: bool = False, ensemble_verify: bool = False,
-          dpi: int = convert.VISION_DPI_DEFAULT) -> dict:
+          dpi: int = convert.VISION_DPI_DEFAULT, api_keys: dict | None = None) -> dict:
     """Begins a review session for `pdf_path` (already saved to a temp file
     by the caller - this module takes ownership of it and deletes it when
     the session ends, is cancelled, or this call fails). Converts and
@@ -600,6 +657,10 @@ def start(pdf_path: str, filename: str, engine: str = "classical", provider: str
         "model": model,
         "langs": langs,
         "api_key": api_key,
+        # Every key the reviewer's browser sent ({provider: key}), for the
+        # checks that call another model - in this session's memory only,
+        # never in its saved settings (see _resume_settings).
+        "api_keys": dict(api_keys or {}),
         "auto_validate": bool(auto_validate),
         "ensemble_verify": bool(ensemble_verify),
         "dpi": dpi,
@@ -735,6 +796,7 @@ def approve(session_id: str, markdown: str = None, needs_review: bool = None) ->
             "markdown": markdown if markdown is not None else pending["markdown"],
             "confidence": pending["confidence"],
             "needs_review": pending["needs_review"] if needs_review is None else needs_review,
+            "lines_kept": pending.get("lines_kept", False),
         }
 
         if session["category"] is None:
@@ -888,7 +950,7 @@ def _page_from_draft(session: dict, draft: dict) -> dict:
     }
 
 
-def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
+def resume(source_filename: str, total_pages: int, api_key: str = None, api_keys: dict | None = None) -> dict:
     """Continues a review session that was cancelled or simply abandoned
     (browser closed, server restarted) before every page was decided -
     loads the durable source PDF and settings sources.save() recorded
@@ -934,6 +996,7 @@ def resume(source_filename: str, total_pages: int, api_key: str = None) -> dict:
         "model": settings.get("model"),
         "langs": settings.get("langs"),
         "api_key": api_key,
+        "api_keys": dict(api_keys or {}),  # see start() - memory only
         "auto_validate": bool(settings.get("auto_validate", False)),
         "ensemble_verify": bool(settings.get("ensemble_verify", False)),
         "dpi": settings.get("dpi", convert.VISION_DPI_DEFAULT),

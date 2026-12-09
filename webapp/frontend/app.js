@@ -2257,6 +2257,12 @@ function showReviewPage(page, { saved = false, check = false } = {}) {
   } else {
     ensemblePanel.classList.add("hidden");
   }
+  // A check this review has on that didn't run on this page - said here,
+  // not just left out (it used to skip without a word when a key was missing).
+  const notes = !saved && !check && Array.isArray(page.check_notes) ? page.check_notes : [];
+  const notesEl = document.getElementById("review-check-notes");
+  notesEl.textContent = notes.join(" ");
+  notesEl.classList.toggle("hidden", !notes.length);
   setRevisitMode(saved && !check);
   setCheckMode(check);
 }

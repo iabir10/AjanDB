@@ -445,12 +445,39 @@ def render_page_preview(pdf_path: str, page_index: int, dpi: int = 150) -> bytes
     return pdf_extract.render_page_for_ocr(pdf_path, page_index, dpi=dpi)
 
 
+def _lines_kept(chunks: list[dict], doc_items: list[dict]) -> list[dict]:
+    """Marks the scanned pages - read by OCR or a vision model since they keep
+    the page's printed lines (2026-12-09): the book's outputs join those lines
+    back into paragraphs (page_text.py). A page from before - one paragraph a
+    line already - a text file, or a page whose text came straight from the
+    PDF's own text layer (its rows kept as they are, line-end spaces already
+    stripped by extract_pdf) keeps its line breaks as they are.
+
+    A scanned page's text items carry the `box` they were read from on the
+    scan (pipeline/main.py, main_vision.py); text-layer items never do."""
+    scanned, page = set(), None
+    for item in doc_items:
+        if item["kind"] == "heading":
+            page = item["page"]
+        elif item["kind"] == "text" and "box" in item and page is not None:
+            scanned.add(page + 1)
+    for chunk in chunks:
+        chunk["lines_kept"] = chunk["page_number"] in scanned
+    return chunks
+
+
 def pdf_to_markdown(pdf_path: str, langs: str = None, progress=None) -> list[dict]:
     """`progress`, if given, is called as progress(page_number, total_pages)
     (0-indexed) as each page starts processing - see
-    pipeline.main.build_doc_items."""
-    doc_items, _ = build_doc_items(pdf_path, langs=langs or pdf_ocr.DEFAULT_LANGS, progress=progress)
-    return items_to_chunks(doc_items)
+    pipeline.main.build_doc_items.
+
+    A scanned paragraph keeps the page's own line breaks, so a reviewer can
+    check the text beside the scan line by line (the vision models are asked
+    for the same - see pipeline/vision_ocr.PROMPT). The book's outputs join
+    the lines back into paragraphs - see page_text.py."""
+    doc_items, _ = build_doc_items(pdf_path, langs=langs or pdf_ocr.DEFAULT_LANGS, progress=progress,
+                                   keep_lines=True)
+    return _lines_kept(items_to_chunks(doc_items), doc_items)
 
 
 def pdf_to_markdown_vision(pdf_path: str, provider: str = None, model: str = None,
@@ -471,7 +498,7 @@ def pdf_to_markdown_vision(pdf_path: str, provider: str = None, model: str = Non
     total_pages) (0-indexed) as each page starts processing."""
     doc_items, _ = build_doc_items_vision(
         pdf_path, provider=provider, model=model, api_key=api_key, dpi=dpi, progress=progress)
-    return items_to_chunks(doc_items)
+    return _lines_kept(items_to_chunks(doc_items), doc_items)
 
 
 def docx_to_markdown(docx_path: str) -> list[dict]:

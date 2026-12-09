@@ -25,6 +25,7 @@ provider's own developer console. The test suite mocks the clients,
 consistent with the rest of this repo's approach to code that needs a key
 this environment doesn't have.
 """
+import functools
 import os
 import re
 
@@ -32,6 +33,7 @@ from anthropic import Anthropic
 from openai import OpenAI
 
 from . import db as db_module
+from . import page_text, thai_search
 
 # Embedded images (see convert.py) are markdown image links to a real .jpg
 # file - meaningless to an LLM as prose either way, so swapped for a short
@@ -118,15 +120,36 @@ _STOPWORDS = {
     "from", "with", "compile", "create", "make", "write", "book", "please",
     "me", "my", "all", "files", "content", "containing", "that", "into",
     "give", "find", "show",
+    # The same instruction words in Thai (the ones pythainlp's own Thai
+    # stopwords don't already cover): compile, about, write, create, make,
+    # summarise, find, show, help, please, book, content, all.
+    "รวบรวม", "เรื่อง", "เกี่ยวกับ", "เขียน", "สร้าง", "ทำ", "สรุป", "หา", "ค้นหา", "แสดง", "ช่วย",
+    "หน่อย", "ขอ", "หนังสือ", "เนื้อหา", "ทั้งหมด",
 }
+
+
+@functools.lru_cache(maxsize=1)
+def _thai_stopwords() -> frozenset:
+    from pythainlp.corpus import thai_stopwords
+    return frozenset(thai_stopwords())
 
 
 def _extract_keywords(instruction: str) -> str:
     """Drops common instruction/stopwords so the search captures topic words
     ('child', 'raise') rather than noise words ('compile', 'about'). This is
     a retrieval heuristic, not language understanding - the actual synthesis
-    happens in the model call below."""
-    words = [w.strip(".,!?").lower() for w in instruction.split()]
+    happens in the model call below.
+
+    Thai has no spaces between words, so a Thai instruction is split into
+    words first (thai_search.query_terms) and its filler words (pythainlp's
+    Thai stopwords - การ, ที่, ให้...) dropped the same way."""
+    words = []
+    for word in instruction.split():
+        word = word.strip(".,!?").lower()
+        if thai_search.has_thai(word):
+            words.extend(t for t in thai_search.query_terms(word) if len(t) > 1 and t not in _thai_stopwords())
+        else:
+            words.append(word)
     keywords = [w for w in words if w and w not in _STOPWORDS]
     return " ".join(keywords) if keywords else instruction
 
@@ -141,9 +164,20 @@ def retrieve_matches(instruction: str, conn, max_sources: int = 20) -> list[dict
     query = _extract_keywords(instruction)
     matches = db_module.search(conn, query, limit=max_sources)
     docs = []
+    widths = {}  # (source_filename, total_pages) -> how much a full line of that book holds
     for m in matches:
         full = dict(db_module.get_document(conn, m["id"]))
         full["label"] = f"{full['source_filename']} (page {full['page_number']}/{full['total_pages']})"
+        # As the book has it: a page keeps its printed lines for checking;
+        # what's compiled or quoted from it wants paragraphs (page_text.py),
+        # judged against the whole book's lines - not the page's own, which
+        # would join a page of nothing but verse.
+        if full.get("lines_kept"):
+            book = (full["source_filename"], full["total_pages"])
+            if book not in widths:
+                widths[book] = page_text.full_width(
+                    [p["markdown"] for p in db_module.get_book_pages(conn, *book) if p.get("lines_kept")])
+            full["markdown"] = page_text.book_text(full, widths[book] or None)
         docs.append(full)
     return docs
 

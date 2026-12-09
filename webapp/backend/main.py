@@ -8,6 +8,7 @@ Run with:
 """
 import asyncio
 import base64
+import contextlib
 import contextvars
 import hashlib
 import hmac
@@ -31,10 +32,22 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (accounts, book_compiler, book_docx, book_identity, categorize, content_studio, convert, db,
-               models, notifications, originals, qna, review, second_review, sources, spellcheck, tts)
+               models, notifications, originals, page_text, qna, review, second_review, sources, spellcheck,
+               tts)
 from .redact import redact_keys
 
-app = FastAPI(title="AjanDB")
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """Opens the database once before the first request: that brings it up to
+    date (new tables and columns, and after an update the one-time rebuild of
+    the search index - see db._ensure_search_index) while nothing is waiting
+    on it, instead of inside someone's page load with other requests queuing
+    behind the write lock."""
+    await run_in_threadpool(lambda: db.get_connection().close())
+    yield
+
+
+app = FastAPI(title="AjanDB", lifespan=_lifespan)
 
 
 # --- Signing in ---
@@ -801,6 +814,23 @@ def _resolve_client_key(provider: str | None, anthropic_key: str | None,
     return _check_client_key("anthropic", anthropic_key)
 
 
+def _browser_keys(anthropic_key: str | None, openai_key: str | None, xai_key: str | None) -> dict:
+    """Every key the browser sent, by provider - for the review checks that
+    call another model than the one reading the pages (see
+    review._provider_key). Held in the review session's memory only, never
+    saved. A malformed one is left out: that check then says on the page
+    that it needs a key, rather than failing the whole review."""
+    keys = {}
+    for provider, key in (("anthropic", anthropic_key), ("openai", openai_key), ("xai", xai_key)):
+        try:
+            checked = _check_client_key(provider, key)
+        except InvalidClientKey:
+            continue
+        if checked:
+            keys[provider] = checked
+    return keys
+
+
 # --- Upload jobs ---
 #
 # OCR (classical or vision-LLM) can take anywhere from milliseconds to many
@@ -1063,7 +1093,8 @@ async def review_start(
         return await run_in_threadpool(
             review.start, tmp_path, file.filename, engine=engine, provider=provider, model=model,
             langs=langs, category=category, api_key=api_key, auto_validate=auto_validate,
-            ensemble_verify=ensemble_verify, dpi=dpi)
+            ensemble_verify=ensemble_verify, dpi=dpi,
+            api_keys=_browser_keys(anthropic_api_key, openai_api_key, xai_api_key))
     except ValueError as e:
         os.unlink(tmp_path)
         raise HTTPException(400, str(e))
@@ -1538,7 +1569,8 @@ def _resume_review(source_filename: str, total_pages: int, req: ResumeReviewRequ
                                       req.openai_api_key, req.xai_api_key)
     had_it = review.open_by(source_filename, total_pages)
     try:
-        resumed = review.resume(source_filename, total_pages, api_key=api_key)
+        resumed = review.resume(source_filename, total_pages, api_key=api_key,
+                                api_keys=_browser_keys(req.anthropic_api_key, req.openai_api_key, req.xai_api_key))
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except RuntimeError as e:
@@ -1636,8 +1668,11 @@ def discard_unfinished_review(req: UnfinishedReviewRequest):
 def _for_export(chunks: list[dict]) -> list[dict]:
     """The pages as they should leave the app - without the handwriting
     crops and "(draft transcription)" labels older conversions left in
-    (see convert.without_review_clutter)."""
-    return [{**c, "markdown": convert.without_review_clutter(c["markdown"])} for c in chunks]
+    (see convert.without_review_clutter), and with the printed lines they
+    keep for checking joined back into the book's paragraphs (see
+    page_text.py)."""
+    return page_text.book_pages(
+        [{**c, "markdown": convert.without_review_clutter(c["markdown"])} for c in chunks])
 
 
 def _book_to_markdown(chunks: list[dict]) -> str:

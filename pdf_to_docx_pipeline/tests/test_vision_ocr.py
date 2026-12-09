@@ -318,8 +318,20 @@ def test_prompt_asks_for_one_block_per_paragraph_and_the_unsure_words():
     prompt = vision_ocr.PROMPT
     assert "ONE BLOCK PER PARAGRAPH" in prompt
     assert "indented" in prompt  # what marks a new paragraph
-    assert "ธรรมเทศนา" in prompt  # how a line-split word is mended
     assert '"unsure"' in prompt
+
+
+def test_prompt_keeps_the_pages_lines_and_punctuation():
+    """The text is checked beside the scan line by line, so it keeps the
+    page's own line breaks and every punctuation mark as printed (the book's
+    paragraphs are joined back up later - see paragraphs.reflow)."""
+    prompt = vision_ocr.PROMPT
+    assert "line N of \"text\" is line N of that block on the page" in prompt
+    assert "Don't join wrapped lines" in prompt
+    assert "Keep punctuation exactly as printed" in prompt and "add none" in prompt
+    assert "ธรรมเทศนา" not in prompt  # words split at a line's end are no longer mended here
+    # A phrase space a line's end hides is marked, so the book can put it back.
+    assert "end that line with one space" in prompt
 
 
 def test_extract_page_with_vision_rejects_unknown_provider():

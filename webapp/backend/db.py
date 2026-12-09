@@ -22,6 +22,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from . import thai_search
+
 DEFAULT_DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "ajandb.sqlite3"
 )
@@ -34,6 +36,10 @@ def get_connection(db_path: str | None = None) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    # The search index's triggers call this (see _ensure_search_index): every
+    # connection that writes pages must come from here.
+    conn.create_function("thai_index_form", 1, thai_search.index_form, deterministic=True)
+    conn.create_function("search_text", 1, thai_search.flow, deterministic=True)
     init_db(conn)
     return conn
 
@@ -53,27 +59,6 @@ def init_db(conn: sqlite3.Connection):
             confidence REAL,
             needs_review INTEGER NOT NULL DEFAULT 0
         );
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
-            source_filename, markdown, category, content='documents', content_rowid='id'
-        );
-
-        CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
-            INSERT INTO documents_fts(rowid, source_filename, markdown, category)
-            VALUES (new.id, new.source_filename, new.markdown, new.category);
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS documents_ad AFTER DELETE ON documents BEGIN
-            INSERT INTO documents_fts(documents_fts, rowid, source_filename, markdown, category)
-            VALUES ('delete', old.id, old.source_filename, old.markdown, old.category);
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE ON documents BEGIN
-            INSERT INTO documents_fts(documents_fts, rowid, source_filename, markdown, category)
-            VALUES ('delete', old.id, old.source_filename, old.markdown, old.category);
-            INSERT INTO documents_fts(rowid, source_filename, markdown, category)
-            VALUES (new.id, new.source_filename, new.markdown, new.category);
-        END;
 
         CREATE TABLE IF NOT EXISTS book_flags (
             source_filename TEXT NOT NULL,
@@ -222,7 +207,62 @@ def init_db(conn: sqlite3.Connection):
     _add_missing_columns(conn, "second_reviews", {
         "requested_by_user": "INTEGER", "reviewer_user": "INTEGER", "decided_by_user": "INTEGER"})
     _add_missing_columns(conn, "second_review_pages", {"checked_by": "INTEGER"})
+    # 1: the page keeps the scan's printed lines (read from a PDF since
+    # 2026-12-09) - the book's outputs join them into paragraphs (page_text.py).
+    _add_missing_columns(conn, "documents", {"lines_kept": "INTEGER NOT NULL DEFAULT 0"})
     conn.commit()
+    _ensure_search_index(conn)
+
+
+# PRAGMA user_version: 1 = the search index splits Thai into words (2026-12-08);
+# 2 = and joins a page's printed lines first (pages keep the scan's lines, 2026-12-09).
+_SEARCH_INDEX_VERSION = 2
+
+
+def _ensure_search_index(conn: sqlite3.Connection) -> None:
+    """The full-text index search() uses: a copy of every page's text (and
+    name and category) with Thai split into words - see thai_search.py for
+    why. Kept in step with `documents` by triggers, which re-split a page
+    only when its text, name or category changes (not when, say, its
+    "needs review" flag does).
+
+    It replaced documents_fts, which indexed the text as stored and so
+    could find no Thai word inside a sentence. A database from before is
+    re-indexed once, on its first connection after the update (a few
+    milliseconds a page)."""
+    conn.execute(f"""CREATE VIRTUAL TABLE IF NOT EXISTS documents_search USING fts5(
+        source_filename, markdown, category, tokenize = "{thai_search.TOKENIZER}")""")
+    conn.executescript("""
+        CREATE TRIGGER IF NOT EXISTS documents_search_ai AFTER INSERT ON documents BEGIN
+            INSERT INTO documents_search(rowid, source_filename, markdown, category)
+            VALUES (new.id, thai_index_form(new.source_filename), thai_index_form(new.markdown),
+                    thai_index_form(new.category));
+        END;
+        CREATE TRIGGER IF NOT EXISTS documents_search_ad AFTER DELETE ON documents BEGIN
+            DELETE FROM documents_search WHERE rowid = old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS documents_search_au
+        AFTER UPDATE OF source_filename, markdown, category ON documents BEGIN
+            DELETE FROM documents_search WHERE rowid = old.id;
+            INSERT INTO documents_search(rowid, source_filename, markdown, category)
+            VALUES (new.id, thai_index_form(new.source_filename), thai_index_form(new.markdown),
+                    thai_index_form(new.category));
+        END;
+    """)
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= _SEARCH_INDEX_VERSION:
+        return
+    with write_lock(conn):
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= _SEARCH_INDEX_VERSION:
+            return  # another connection rebuilt it meanwhile
+        for name in ("documents_ai", "documents_ad", "documents_au"):
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        conn.execute("DROP TABLE IF EXISTS documents_fts")
+        conn.execute("DELETE FROM documents_search")
+        conn.execute(
+            """INSERT INTO documents_search(rowid, source_filename, markdown, category)
+               SELECT id, thai_index_form(source_filename), thai_index_form(markdown), thai_index_form(category)
+               FROM documents""")
+        conn.execute(f"PRAGMA user_version = {_SEARCH_INDEX_VERSION}")
 
 
 def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]):
@@ -347,13 +387,14 @@ def insert_chunks(conn: sqlite3.Connection, source_filename: str, source_type: s
             INSERT INTO documents
                 (source_filename, source_type, page_number, total_pages,
                  uploaded_at, category, markdown, confidence, needs_review,
-                 added_by, reviewed_by, reviewed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 added_by, reviewed_by, reviewed_at, lines_kept)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (source_filename, source_type, chunk["page_number"], total_pages,
              uploaded_at, category, chunk["markdown"], chunk.get("confidence"),
              int(bool(chunk.get("needs_review"))), added_by,
-             added_by if reviewed else None, uploaded_at if reviewed else None),
+             added_by if reviewed else None, uploaded_at if reviewed else None,
+             int(bool(chunk.get("lines_kept")))),
         )
         ids.append(cur.lastrowid)
     conn.commit()
@@ -374,7 +415,8 @@ def update_document(conn: sqlite3.Connection, doc_id: int, markdown: str, needs_
     full re-upload's latest-row-wins dedup (see _LATEST_PER_PAGE_CTE) -
     there's only ever one row for this exact page to correct, so an
     in-place UPDATE is simpler than inserting another superseding row.
-    The documents_au trigger keeps the FTS index in sync automatically.
+    The documents_search_au trigger keeps the search index in sync
+    automatically (see _ensure_search_index).
     Returns False if doc_id doesn't exist. `commit=False` leaves it to a
     caller's own transaction (second_review.py). `edited`: a correction,
     recorded as by `edited_by` (an account, or None before accounts) - not
@@ -701,15 +743,27 @@ def get_saved_page_before(conn: sqlite3.Connection, source_filename: str, total_
     return dict(row) if row else None
 
 
-def _sanitize_fts_query(query: str) -> str:
-    """Quotes each token so punctuation/special FTS5 syntax characters in
-    user input (", *, -, etc.) can't break the MATCH query, then ORs them
-    together - broad recall is the right default for "does any file mention
-    this topic" search, and for feeding the book compiler upstream."""
-    tokens = [t for t in query.replace('"', " ").split() if t]
-    if not tokens:
-        return '""'
-    return " OR ".join(f'"{t}"' for t in tokens)
+def _sanitize_fts_query(query: str) -> tuple[str, list[str]]:
+    """The FTS5 MATCH expression for a search, and its Thai pieces.
+
+    Each space-separated piece is quoted, so punctuation or FTS5 syntax
+    characters typed (", *, -, ...) can't break the query, and the pieces
+    are ORed - broad recall is the right default for "does any file mention
+    this topic", and for feeding the book compiler. A piece with Thai in it
+    is split into words the way the index was (thai_search.query_terms) and
+    looked up as those words in that order - a phrase - with the last word
+    also matching as a beginning (สมา finds สมาธิ)."""
+    parts, thai = [], []
+    for piece in (t for t in query.replace('"', " ").split() if t):
+        terms = thai_search.query_terms(piece)
+        if not terms:
+            continue
+        if thai_search.has_thai(piece):
+            thai.append(piece)
+            parts.append('"' + " ".join(terms) + '"*')
+        else:
+            parts.append('"' + " ".join(terms) + '"')
+    return (" OR ".join(parts) if parts else '""'), thai
 
 
 # Private-use code points FTS5's snippet() wraps each match in, swapped for
@@ -728,32 +782,57 @@ def _snippet_to_html(raw: str | None) -> str:
     return escaped.replace(_SNIPPET_OPEN, "<mark>").replace(_SNIPPET_CLOSE, "</mark>")
 
 
-def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
-    """Keyword search. Each result's `snippet` is safe-to-render HTML: the
-    matched excerpt, escaped, with matches wrapped in <mark>."""
-    if not query.strip():
-        return []
-    fts_query = _sanitize_fts_query(query)
-    rows = conn.execute(
-        """
-        SELECT documents.id, documents.source_filename, documents.source_type,
+_RESULT_COLUMNS = """documents.id, documents.source_filename, documents.source_type,
                documents.page_number, documents.total_pages, documents.uploaded_at,
-               documents.category, documents.confidence, documents.needs_review,
-               snippet(documents_fts, 1, ?, ?, '…', 12) AS snippet
-        FROM documents_fts
-        JOIN documents ON documents.id = documents_fts.rowid
-        WHERE documents_fts MATCH ?
-          -- Current pages only: a page re-uploaded since (see
-          -- _LATEST_PER_PAGE_CTE) keeps its old row, and that superseded
-          -- text must not come back through search or content generation.
-          AND NOT EXISTS (
+               documents.category, documents.confidence, documents.needs_review"""
+
+# Current pages only: a page re-uploaded since (see _LATEST_PER_PAGE_CTE)
+# keeps its old row, and that superseded text must not come back through
+# search or content generation.
+_CURRENT_PAGE_ONLY = """NOT EXISTS (
               SELECT 1 FROM documents newer
               WHERE newer.source_filename = documents.source_filename
                 AND newer.total_pages = documents.total_pages
                 AND newer.page_number = documents.page_number
                 AND (newer.uploaded_at > documents.uploaded_at
                      OR (newer.uploaded_at = documents.uploaded_at AND newer.id > documents.id))
-          )
+          )"""
+
+
+def _plain_snippet(text: str, pieces: list[str], before: int = 40, after: int = 90) -> str:
+    """An excerpt around the first place any of `pieces` occurs in `text`,
+    HTML-escaped with that occurrence in <mark> - for a page found as plain
+    text (see search) rather than through the index."""
+    found = [(text.find(p), p) for p in pieces if p and text.find(p) >= 0]
+    if not found:
+        return html.escape(text[:before + after])
+    at, piece = min(found)
+    start, end = max(0, at - before), min(len(text), at + len(piece) + after)
+    return (("…" if start else "") + html.escape(text[start:at]) + "<mark>" + html.escape(piece) + "</mark>"
+            + html.escape(text[at + len(piece):end]) + ("…" if end < len(text) else ""))
+
+
+def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
+    """Keyword search. Each result's `snippet` is safe-to-render HTML: the
+    matched excerpt, escaped, with matches wrapped in <mark>.
+
+    Words are found through the index (documents_search - Thai split into
+    words, see thai_search.py), best matches first. A Thai piece of the
+    search is also looked for as plain text, after those: the word splitter
+    keeps a compound whole (ความอดทน is one word), so a search for part of
+    one (อดทน), or for a word too short to stand alone in the dictionary's
+    eyes, still finds it - Thai readers expect to find any run of letters."""
+    if not query.strip():
+        return []
+    fts_query, thai_pieces = _sanitize_fts_query(query)
+    rows = conn.execute(
+        f"""
+        SELECT {_RESULT_COLUMNS},
+               snippet(documents_search, 1, ?, ?, '…', 12) AS snippet
+        FROM documents_search
+        JOIN documents ON documents.id = documents_search.rowid
+        WHERE documents_search MATCH ?
+          AND {_CURRENT_PAGE_ONLY}
         ORDER BY rank
         LIMIT ?
         """,
@@ -761,7 +840,52 @@ def search(conn: sqlite3.Connection, query: str, limit: int = 50) -> list[dict]:
     ).fetchall()
     results = [dict(r) for r in rows]
     for r in results:
-        r["snippet"] = _snippet_to_html(r["snippet"])
+        r["snippet"] = _snippet_to_html((r["snippet"] or "").replace(thai_search.SEPARATOR, ""))
+
+    if thai_pieces and len(results) < limit:
+        seen = {r["id"] for r in results}
+        # On the text with its printed lines joined (search_text), so a
+        # phrase that wraps onto the next line is still found - but only for
+        # a page that could hold it: one with the piece itself as stored, or,
+        # if a line break splits it, with one of its halves intact (a break
+        # falls in one half or the other). The rest never reach the
+        # line-joining, which runs in Python for each page it's asked about.
+        conditions, args = [], []
+        for piece in thai_pieces:
+            half = len(piece) // 2
+            if half:
+                conditions.append("(instr(documents.markdown, ?) > 0 OR ((instr(documents.markdown, ?) > 0"
+                                  " OR instr(documents.markdown, ?) > 0)"
+                                  " AND instr(search_text(documents.markdown), ?) > 0))")
+                args += [piece, piece[:half], piece[half:], piece]
+            else:
+                conditions.append("instr(documents.markdown, ?) > 0")  # one letter: no line break inside
+                args.append(piece)
+        anywhere = " OR ".join(conditions)
+        rows = conn.execute(
+            f"""
+            SELECT {_RESULT_COLUMNS}, documents.markdown
+            FROM documents
+            WHERE ({anywhere}) AND {_CURRENT_PAGE_ONLY}
+            ORDER BY documents.source_filename, documents.page_number
+            LIMIT ?
+            """,
+            (*args, limit + len(seen)),
+        ).fetchall()
+        for row in rows:
+            if len(results) >= limit:
+                break
+            if row["id"] in seen:
+                continue
+            found = dict(row)
+            markdown = found.pop("markdown")
+            flowed = thai_search.flow(markdown)
+            # Joining lines drops a hyphen that split a Thai word, so a piece
+            # found as stored ("ธรรม-") may only be in the page as stored.
+            if not any(piece in flowed for piece in thai_pieces):
+                flowed = markdown
+            found["snippet"] = _plain_snippet(flowed, thai_pieces)
+            results.append(found)
     return results
 
 

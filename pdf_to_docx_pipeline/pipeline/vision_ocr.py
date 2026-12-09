@@ -92,11 +92,16 @@ Rules:
   "photo" for photographs, illustrations, decorative graphics - do not attempt to transcribe these,
   just give an accurate bbox. "handwriting" for handwritten notes/annotations - attempt a real
   transcription; if genuinely illegible, set "text" to null rather than guessing.
-- Inside a block, join the page's wrapped lines into continuous text - where the page simply ran out
-  of width is not a break in the text. Drop a hyphen that only splits a word across two lines (Thai
-  "ธรรม-" + "เทศนา" becomes "ธรรมเทศนา"), and add no space where a Thai word or phrase just continues
-  on the next line. Keep a line break ("\\n") only where the text itself breaks its lines: verse,
-  lists, addresses.
+- Inside a block, keep the page's own lines: put a line break ("\\n") exactly where each printed
+  line ends, so line N of "text" is line N of that block on the page - a reviewer checks the two side
+  by side, line by line. Don't join wrapped lines and don't break a line where the page doesn't. A
+  hyphen printed at the end of a line stays there. Where a line ends between two phrases or
+  sentences - where the text would have a space if the line hadn't broken there (Thai puts a space
+  between phrases, which the end of a line hides) - end that line with one space before the "\\n";
+  where the line breaks inside a phrase or a word, put no space there.
+- Keep punctuation exactly as printed: every full stop, comma, colon, quotation mark (curly “ ” stay
+  curly), bracket, dash, ellipsis, Thai mark (ๆ ฯ ฯลฯ) and space, where the page has it - add none,
+  drop none, change none.
 - "language" (text blocks only): best-guess language code (e.g. "th", "en"). If a block mixes
   languages, pick the dominant one.
 - "confidence" (text and handwriting blocks only, omit for photo): your own honest 0-100 estimate

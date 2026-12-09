@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import pymupdf as fitz
 
-from . import extract, assemble, text_lines, vision_ocr, word_boxes
+from . import extract, assemble, paragraphs, text_lines, vision_ocr, word_boxes
 
 # Gap between an outline and the letters it frames, as a share of the page width.
 _OUTLINE_PAD = 0.005
@@ -187,7 +187,9 @@ def run(pdf_path: str, output_path: str, provider: str = None, model: str = None
         api_key: str = None, dpi: int = 200):
     doc_items, stats = build_doc_items_vision(
         pdf_path, provider=provider, model=model, api_key=api_key, dpi=dpi)
-    assemble.build_docx(doc_items, output_path)
+    # The model keeps the page's line breaks (see vision_ocr.PROMPT); a .docx
+    # wants paragraphs.
+    assemble.build_docx(paragraphs.reflow_items(doc_items), output_path)
     return stats
 
 
